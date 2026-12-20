@@ -8,7 +8,7 @@
 #   sync_api_env <file>   creates the API's .env from its example, running the installed engines.
 #   frontend_env          creates frontend/.env (the API's base URL for the dev server) from its example.
 
-ALL_OCR_ENGINES="tesseract easyocr paddleocr-vl glm-ocr mineru chandra"
+ALL_OCR_ENGINES="tesseract jonaki orus easyocr paddleocr-vl glm-ocr mineru chandra"
 SERVICES_ENV="$ROOT/services/.env"
 OCR_ENGINES_GIVEN="${OCR_ENGINES:-}"
 
@@ -39,6 +39,8 @@ set_env_value() {
 engine_folder() {
   case "$1" in
     tesseract) echo "" ;;
+    jonaki) echo ocr-jonaki ;;
+    orus) echo ocr-orus ;;
     easyocr) echo ocr-easyocr ;;
     paddleocr-vl) echo ocr-paddleocr-vl ;;
     glm-ocr) echo ocr-glm ;;

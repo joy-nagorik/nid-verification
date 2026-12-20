@@ -57,7 +57,7 @@ public sealed class ModelOptions
 
     public static ModelOptions From(IConfiguration config) => new()
     {
-        OcrEngines = PythonOptions.Value(config, "OCR_ENGINES", "paddleocr-vl,mineru"),
+        OcrEngines = PythonOptions.Value(config, "OCR_ENGINES", "jonaki,orus"),
         Upscaler = PythonOptions.Value(config, "IMAGE_UPSCALER", "fsrcnn"),
         // An empty value turns that task off, so these keep an empty string.
         FaceDetectors = config["FACE_DETECTORS"]?.Trim() ?? "faceaisharp",

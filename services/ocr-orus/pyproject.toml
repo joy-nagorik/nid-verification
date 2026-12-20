@@ -1,0 +1,26 @@
+[project]
+name = "ocr-orus"
+version = "1.0.0"
+description = "Command-line OCR worker built on Orus-OCR, a small Bangla and English line recognizer"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "huggingface-hub>=1.0",
+    # The detector and decoding helpers Orus-OCR 0.1 was written against.
+    "indra-ocr==1.1.2",
+    "numpy",
+    "onnxruntime",
+    "opencv-python-headless",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+    # Orus's character table sits in a module that imports PyTorch; the models themselves run in ONNX Runtime.
+    "torch",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

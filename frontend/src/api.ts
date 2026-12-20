@@ -15,7 +15,15 @@ export type ExtractedImage = { dataUrl: string; box: NormalizedBox }
 
 export type MemoryUsage = { processPeakMb: number; workersPeakMb: number | null; gpuPeakMb: number | null }
 
-export type OcrEngineId = 'tesseract' | 'easyocr' | 'paddleocr-vl' | 'glm-ocr' | 'mineru' | 'chandra'
+export type OcrEngineId =
+  | 'tesseract'
+  | 'jonaki'
+  | 'orus'
+  | 'easyocr'
+  | 'paddleocr-vl'
+  | 'glm-ocr'
+  | 'mineru'
+  | 'chandra'
 
 /** Chosen by the API. */
 export type Upscaler = 'fsrcnn' | 'edsr' | 'lanczos' | 'off'

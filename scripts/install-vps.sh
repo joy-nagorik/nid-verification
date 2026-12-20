@@ -22,7 +22,7 @@
 # Usage, from the project folder, wherever you cloned it (the service account must be able to enter it: under /root
 # it fails; under /home/<you>, run "sudo chmod o+x /home/<you>" first):
 #   sudo bash scripts/install-vps.sh
-#   sudo OCR_ENGINES=paddleocr-vl,mineru MEMORY_MAX=10G bash scripts/install-vps.sh
+#   sudo HF_TOKEN=hf_... OCR_ENGINES=jonaki,orus bash scripts/install-vps.sh
 #
 # It is safe to run again, for example after "git pull". Pass the same settings each time.
 #
@@ -30,8 +30,8 @@
 # that only look are not asked about.
 #
 # Settings (environment variables, put after sudo):
-#   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract easyocr paddleocr-vl glm-ocr mineru
-#                      chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
+#   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract jonaki orus easyocr paddleocr-vl
+#                      glm-ocr mineru chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
 #                      image-quality models are always installed. The API's .env chooses what each request runs.
@@ -46,6 +46,9 @@
 #   APP_USER           account that runs the API (default: nidverify, created if missing)
 #   ENGINE_TIMEOUT     seconds the API waits for one Python command (default: 900)
 #   START_TIMEOUT      seconds to wait for the API and its engines to report ready (default: 900)
+#   HF_TOKEN           a Hugging Face token, for models that are gated: Jonaki 3 (jonaki) is. Ask for access on the
+#                      model's page (huggingface.co/islamsidratul/jonaki-bangla-ocr-v3) with that account first. Only
+#                      the download uses it; it is not stored.
 #   ASSUME_YES         1: ask nothing, answer yes to every question (for running without a terminal)
 # Started as "sh script.sh": run again with bash, which the rest of the script needs.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
@@ -93,6 +96,8 @@ select_engines || exit 1
 # name:folder under services/. Each has its own environment; nidverify is the package the API runs.
 PYTHON_FOLDERS=(
   nidverify:nidverify
+  jonaki:ocr-jonaki
+  orus:ocr-orus
   easyocr:ocr-easyocr
   paddleocr-vl:ocr-paddleocr-vl
   glm-ocr:ocr-glm
@@ -161,7 +166,7 @@ run_as() {
     PATH="$DOTNET_DIR:${NODE_BIN_DIR:+$NODE_BIN_DIR:}/usr/local/bin:/usr/bin:/bin" \
     DOTNET_ROOT="$DOTNET_DIR" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
     UV_PYTHON_PREFERENCE=only-managed UV_HTTP_TIMEOUT=300 HF_HUB_DISABLE_TELEMETRY=1 \
-    "$@"
+    ${HF_TOKEN:+HF_TOKEN="$HF_TOKEN"} "$@"
 }
 
 preflight() {
@@ -170,7 +175,7 @@ preflight() {
     die "This script asks before every action, but there is no terminal to ask on. Run it in a terminal, or with ASSUME_YES=1 to answer yes to everything."
   fi
   [[ $EUID == 0 ]] || die "Run it as root: sudo bash scripts/install-vps.sh (put settings after sudo, for example
-  sudo OCR_ENGINES=paddleocr-vl,mineru bash scripts/install-vps.sh)."
+  sudo OCR_ENGINES=jonaki,orus bash scripts/install-vps.sh)."
   [[ -r /etc/os-release ]] || die "This script needs Ubuntu or Debian."
   # shellcheck disable=SC1091
   . /etc/os-release
@@ -206,6 +211,8 @@ preflight() {
 
   # Rough sizes in GB: packages plus models.
   local disk=12 disk_gb
+  skipped jonaki || disk=$((disk + 2))
+  skipped orus || disk=$((disk + 2))
   skipped easyocr || disk=$((disk + 3))
   skipped paddleocr-vl || disk=$((disk + 4))
   skipped glm-ocr || disk=$((disk + 5))
@@ -220,6 +227,7 @@ preflight() {
   local need=0 name
   for name in $SELECTED; do
     case "$name" in
+      jonaki | orus) ((need < 2)) && need=2 ;;
       easyocr) ((need < 14)) && need=14 ;;
       paddleocr-vl) ((need < 7)) && need=7 ;;
       glm-ocr) ((need < 8)) && need=8 ;;
@@ -440,10 +448,21 @@ install_python_service() {
 
   # The lock files pull several GB of NVIDIA libraries on Linux. Install the same locked versions,
   # but with the CPU build of PyTorch and without those libraries.
+  # Packages the lock file takes from another index than PyPI (PaddlePaddle's Linux arm64 build, for Jonaki) are
+  # installed from that index on their own: the exported list does not say where they come from.
+  local others="$TMP/$1-other-index.txt" name version index skip='^(nvidia-|cuda-|triton==)'
+  awk '/^\[\[package\]\]/ { name = ""; version = "" }
+    /^name = / { gsub(/"/, "", $3); name = $3 }
+    /^version = / { gsub(/"/, "", $3); version = $3 }
+    /^source = \{ registry = "/ && !/pypi\.org/ { split($0, part, "\""); print name, version, part[2] }' uv.lock >"$others"
+  while read -r name version index; do skip="$skip|^$name=="; done <"$others"
   run_as uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-header |
-    grep -Ev '^(nvidia-|cuda-|triton==)' >"$mode"
+    grep -Ev "$skip" >"$mode"
   chmod 644 "$mode"
   retry run_as uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r "$mode"
+  while read -r name version index; do
+    retry run_as uv pip install --python .venv/bin/python --no-deps --index-url "$index" "$name==$version"
+  done <"$others"
   cd "$ROOT"
 }
 
@@ -468,6 +487,14 @@ download() {
   echo "$answer" | cut -c1-300
 }
 
+# Whether an engine worker has its model files already (its health command, which never uses the network).
+models_present() {
+  local answer
+  answer="$(cd "$ROOT/services/$1" && echo '{"command": "health"}' | run_as .venv/bin/python -m app.cli 2>/dev/null)" ||
+    return 1
+  [[ $answer == *'"ok": true'* ]]
+}
+
 download_models() {
   if selected tesseract; then
     step "Downloading Tesseract language models"
@@ -489,6 +516,11 @@ download_models() {
     step "Downloading the $name models"
     if [[ ! -x $ROOT/services/$folder/.venv/bin/python ]]; then
       warn "Skipped: the Python packages of $name are not installed."
+      continue
+    fi
+    # A gated model (Jonaki 3) needs a token; without one, the rest of the install goes on.
+    if [[ $name == jonaki && -z ${HF_TOKEN:-} ]] && ! models_present "$folder"; then
+      warn "Skipped: Jonaki 3 is gated on Hugging Face. Ask for access at https://huggingface.co/islamsidratul/jonaki-bangla-ocr-v3, create a read token at https://huggingface.co/settings/tokens, then run this again with HF_TOKEN=hf_... after sudo. Until then the app reports Jonaki as not downloaded."
       continue
     fi
     ask "Download the $name models into services/$folder/models (several GB for the large models; files already there are kept)?" ||

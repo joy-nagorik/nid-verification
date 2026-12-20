@@ -71,6 +71,11 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             folder=None,
             min_memory_gb=2,
         ),
+        # Line detector plus a small Bangla recognizer (Latin letters and digits too). The detector finds every
+        # line, so one pass of the colour card is enough. 1280 px is the detector's input size.
+        OcrEngine("jonaki", "Jonaki 3", 1280, (PassPlan("card", "color", "bn,en"),), folder="ocr-jonaki", min_memory_gb=2),
+        # Like Jonaki: a line detector and one recognizer for Bangla, English and mixed lines, in ONNX Runtime.
+        OcrEngine("orus", "Orus OCR", 1280, (PassPlan("card", "color", "bn,en"),), folder="ocr-orus", min_memory_gb=1),
         # A neural model: it gets the colour image, with no binarising or sharpening.
         OcrEngine(
             "easyocr",

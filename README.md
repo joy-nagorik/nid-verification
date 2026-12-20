@@ -1,7 +1,8 @@
 # NID Verify (R&D prototype)
 
 Upload or photograph the front of a Bangladesh National ID card, and optionally its back, read the text
-with several OCR engines side by side (Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, MinerU, Chandra), cut out its photo
+with several OCR engines side by side (Jonaki 3, Orus OCR, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, MinerU, Chandra),
+cut out its photo
 and signature, and compare the photo with a selfie. Face detection, matching and liveness run with several libraries,
 with their results side by side. Which models run is set in the API's `.env`, not in the web app.
 
@@ -16,7 +17,8 @@ frontend (React + Vite, :5180)            sends images and answers, shows the re
         └─ runs:  python -m nidverify <ocr|face|liveness|health>   in services/nidverify (PYTHON_PACKAGE_DIR)
              model selection, face location, image quality, OCR, field parsing, best results, verification
              └─ starts, one process per engine per request, each in its own environment:
-                  services/ocr-easyocr, ocr-paddleocr-vl, ocr-glm, ocr-mineru, ocr-chandra   (OCR workers)
+                  services/ocr-jonaki, ocr-orus, ocr-easyocr, ocr-paddleocr-vl, ocr-glm, ocr-mineru, ocr-chandra
+                                            (OCR workers)
                   services/face-engines     (FaceAiSharp's ONNX models, MediaPipe, YuNet, InsightFace, MiniFASNet)
                   services/image-quality    (quality check and upscaling before OCR)
                   tesseract                 (the command, run by nidverify itself)
@@ -40,10 +42,11 @@ Each is made from its `.env.example` on the first run of any of those scripts. T
 #### services/.env
 
 ```dotenv
-OCR_ENGINES=paddleocr-vl,mineru
+OCR_ENGINES=jonaki,orus
 ```
 
-OCR engines to install: `tesseract`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `mineru`, `chandra`. The package, the face
+OCR engines to install: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `mineru`, `chandra`.
+The default, `jonaki,orus`, needs about 2 GB of memory per engine, so it runs on a small server. The package, the face
 models and the image-quality models are always installed. After adding an engine, run the install script again, then
 add it to the API's `.env` too. An install script run as `OCR_ENGINES=tesseract,mineru scripts/install-local.sh`
 writes the list into both files. When the API's `.env` names an engine that is not installed, the scripts warn, and
@@ -57,7 +60,7 @@ the API reports that engine as not installed and skips it.
 | `PYTHON_EXECUTABLE` | The Python to run: relative to the package folder (`.venv/bin/python`), a full path, or a command |
 | `PYTHON_TIMEOUT_SECONDS` | A command that takes longer is stopped (default 900) |
 | `PYTHON_MAX_CONCURRENT` | Model commands that may run at once (default 1); the others wait |
-| `OCR_ENGINES` | OCR engines, run in this order: `tesseract`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `mineru`, `chandra` |
+| `OCR_ENGINES` | OCR engines, run in this order: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `mineru`, `chandra` |
 | `IMAGE_UPSCALER` | `fsrcnn`, `edsr`, `lanczos` or `off` |
 | `FACE_DETECTORS` | `faceaisharp`, `mediapipe`, `yunet` (empty for none) |
 | `FACE_MATCHERS` | `faceaisharp`, `insightface` (empty for none) |
@@ -207,7 +210,7 @@ and `PYTHON_EXECUTABLE`), 504 when it runs past `PYTHON_TIMEOUT_SECONDS`.
 ```bash
 dotnet test backend/NidVerify.slnx                  # the API: .env, the Python command
 cd services/nidverify && uv run pytest              # parsing, crops, best results, the commands
-for d in ocr-easyocr ocr-paddleocr-vl ocr-glm ocr-mineru ocr-chandra face-engines image-quality; do
+for d in ocr-jonaki ocr-orus ocr-easyocr ocr-paddleocr-vl ocr-glm ocr-mineru ocr-chandra face-engines image-quality; do
   (cd services/$d && uv run pytest -q)
 done
 cd frontend && npm run build && npm run lint
@@ -236,5 +239,9 @@ or sends them to an outside service. Do not commit real ID cards or face photos.
 - FaceAiSharp is MIT; see the [face engines worker](services/face-engines/README.md) for its models' licences.
 - EasyOCR is Apache 2.0; check the terms of its downloaded models.
 - PaddleOCR-VL is Apache 2.0.
+- **Jonaki 3** (the default OCR engine) is CC BY-NC 4.0: non-commercial use with attribution; commercial use needs a
+  licence from its author. Its line detector, PP-OCRv6, is Apache 2.0.
+- **Orus OCR** (the other default) is under an MIT licence limited to non-commercial use, for its code and weights; its
+  line detector comes from Indra OCR, under a modified OpenRAIL-M licence.
 - InsightFace's pretrained models are for non-commercial research only; see the
   [face engines service](services/face-engines/README.md) for the other face libraries.

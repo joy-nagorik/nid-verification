@@ -1,0 +1,37 @@
+[project]
+name = "ocr-jonaki"
+version = "1.0.0"
+description = "Command-line OCR worker: the Jonaki 3 Bangla text recognizer with the PP-OCRv6 line detector"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "huggingface-hub>=1.0",
+    "numpy",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+    # The versions the Jonaki 3 model card was tested with.
+    "paddleocr==3.7.0",
+    # PyPI has no Linux arm64 build; PaddlePaddle's own index has one (see tool.uv.sources).
+    "paddlepaddle==3.4.0; sys_platform == 'linux' or sys_platform == 'win32'",
+    "paddlepaddle==3.3.1; sys_platform == 'darwin'",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.uv]
+# Every platform the project is installed on: macOS (development) and Linux servers.
+environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'", "sys_platform == 'win32'"]
+
+[[tool.uv.index]]
+name = "paddle"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cpu/"
+explicit = true
+
+[tool.uv.sources]
+paddlepaddle = [{ index = "paddle", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

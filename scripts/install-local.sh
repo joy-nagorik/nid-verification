@@ -148,6 +148,11 @@ download_models() {
   for folder in $FOLDERS; do
     [[ $folder == nidverify ]] && continue
     step "Downloading the $folder models (several GB on the first run for the large models)"
+    # Jonaki 3 is gated on Hugging Face: without access, the rest of the install goes on.
+    if [[ $folder == ocr-jonaki ]]; then
+      retry download "$folder" || warn "Jonaki 3 was not downloaded. It is gated: ask for access at https://huggingface.co/islamsidratul/jonaki-bangla-ocr-v3, then log in with 'hf auth login' (or set HF_TOKEN) and run this again. Until then the app reports Jonaki as not downloaded."
+      continue
+    fi
     retry download "$folder"
   done
 }

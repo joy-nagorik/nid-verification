@@ -9,6 +9,8 @@ dependencies conflict (different torch and transformers versions), so each folde
 | --- | --- | --- |
 | [nidverify](nidverify) | The package the API runs: model selection, face location, image quality, OCR, field parsing, best results, verification | Python, numpy, Pillow |
 | [ocr-tesseract](ocr-tesseract/README.md) | Language data for Tesseract, which `nidverify` runs itself | Tesseract 5 |
+| [ocr-jonaki](ocr-jonaki/README.md) | OCR worker, line detector and Bangla line recognizer (the default) | PaddleOCR |
+| [ocr-orus](ocr-orus/README.md) | OCR worker, line detector and Bangla and English line recognizer (the default) | ONNX Runtime |
 | [ocr-easyocr](ocr-easyocr/README.md) | OCR worker | EasyOCR |
 | [ocr-paddleocr-vl](ocr-paddleocr-vl/README.md) | OCR worker, vision-language model | transformers |
 | [ocr-glm](ocr-glm/README.md) | OCR worker, vision-language model | transformers |
@@ -53,7 +55,7 @@ folder), `NIDVERIFY_WORKER_TIMEOUT` (900 s), `NIDVERIFY_MACHINE_MEMORY_GB`, `NID
 ## Which engines are installed
 
 `services/.env` (copied from [.env.example](.env.example)) lists the OCR engines that `scripts/dev.sh`,
-`scripts/install-local.sh` and `scripts/install-vps.sh` install, with `OCR_ENGINES=paddleocr-vl,mineru`. They always
+`scripts/install-local.sh` and `scripts/install-vps.sh` install, with `OCR_ENGINES=jonaki,orus`. They always
 install `nidverify`, `face-engines` and `image-quality`. The scripts read it through `scripts/lib/engines.sh`.
 The package itself does not read this file: at run time the API's `.env` chooses the models.
 
