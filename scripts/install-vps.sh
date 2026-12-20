@@ -283,22 +283,29 @@ node_recent() {
     2>/dev/null
 }
 
-# Places where Node.js may already be, best first: NODE, root's PATH, the system folders, then the Node.js of the
-# user who ran sudo, which root's PATH does not include (nvm, fnm, volta and n install into the home folder).
+# Places where Node.js may already be, best first: NODE, root's PATH, the system folders, then the folders where
+# version managers (nvm, fnm, volta, asdf, mise, n) keep it in the home of the user who ran sudo, which root's PATH
+# does not include. Only folders are looked at: starting the user's shell could stop the script at the terminal.
 node_candidates() {
   if [[ -n $NODE ]]; then echo "$NODE"; fi
   command -v node 2>/dev/null || true
   printf '%s\n' /usr/local/bin/node /usr/bin/node /snap/bin/node
+  compgen -G "/usr/local/n/versions/node/*/bin/node" | sort -V -r || true
   if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
-    local home
+    local home pattern
     home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    # The user's own interactive shell knows where nvm and the like put node.
-    timeout 20 runuser -u "$SUDO_USER" -- bash -ic 'command -v node' </dev/null 2>/dev/null | tail -n 1 || true
-    if [[ -n $home ]]; then
-      compgen -G "$home/.nvm/versions/node/*/bin/node" | sort -V -r || true
-      compgen -G "$home/.local/share/fnm/node-versions/*/installation/bin/node" | sort -V -r || true
-      printf '%s\n' "$home/.volta/bin/node" "$home/n/bin/node" "$home/.local/bin/node"
-    fi
+    [[ -n $home ]] || return 0
+    for pattern in \
+      "$home/.nvm/versions/node/*/bin/node" \
+      "$home/.local/share/fnm/node-versions/*/installation/bin/node" \
+      "$home/.fnm/node-versions/*/installation/bin/node" \
+      "$home/.volta/tools/image/node/*/bin/node" \
+      "$home/.asdf/installs/nodejs/*/bin/node" \
+      "$home/.local/share/mise/installs/node/*/bin/node" \
+      "$home/n/n/versions/node/*/bin/node"; do
+      compgen -G "$pattern" | sort -V -r || true
+    done
+    printf '%s\n' "$home/n/bin/node" "$home/.local/bin/node"
   fi
 }
 
