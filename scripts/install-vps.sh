@@ -26,6 +26,9 @@
 #
 # It is safe to run again, for example after "git pull". Pass the same settings each time.
 #
+# It asks before every action that changes something: Enter or y does it, n skips it, q stops the script. Checks
+# that only look are not asked about.
+#
 # Settings (environment variables, put after sudo):
 #   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract easyocr paddleocr-vl glm-ocr mineru
 #                      chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
@@ -36,11 +39,14 @@
 #                      Node.js itself: on root's PATH, in /usr/local/bin or /usr/bin, or the one of the user who ran
 #                      sudo (nvm, fnm, volta, n). It never installs Node.js.
 #   API_PORT           port of the API on 127.0.0.1 (default: 5198)
-#   MEMORY_MAX         memory limit of the API and its engines, as systemd takes it: 10G, 75% (default) or infinity.
-#                      Engines that need more are skipped; a request that goes over is stopped, not other services.
+#   MEMORY_MAX         memory limit of the API and its engines, as systemd takes it: 10G, 75% or infinity. Default:
+#                      75%, raised to what the largest selected engine needs if the server has 1 GB more than that
+#                      (PaddleOCR-VL on an 8 GB server: 7G). Engines that need more are skipped; a request that goes
+#                      over is stopped, not other services.
 #   APP_USER           account that runs the API (default: nidverify, created if missing)
 #   ENGINE_TIMEOUT     seconds the API waits for one Python command (default: 900)
 #   START_TIMEOUT      seconds to wait for the API and its engines to report ready (default: 900)
+#   ASSUME_YES         1: ask nothing, answer yes to every question (for running without a terminal)
 # Started as "sh script.sh": run again with bash, which the rest of the script needs.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -Eeuo pipefail
@@ -50,10 +56,14 @@ umask 022
 TORCH=cpu
 NODE="${NODE:-}"
 API_PORT="${API_PORT:-5198}"
+MEMORY_MAX_GIVEN="${MEMORY_MAX:+1}"
 MEMORY_MAX="${MEMORY_MAX:-75%}"
 APP_USER="${APP_USER:-nidverify}"
 ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-900}"
 START_TIMEOUT="${START_TIMEOUT:-900}"
+ASSUME_YES="${ASSUME_YES:-0}"
+# Set when the service is started at the end, so the health check knows whether to wait for it.
+STARTED=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # .NET: the server's own when it has the 10 SDK (set by find_dotnet), else installed here.
@@ -97,6 +107,28 @@ OLD_SERVICES="easyocr paddleocr-vl glm mineru chandra face-engines image-quality
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33mWarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ask <question>: asks before an action. Enter or y: do it (true); n: skip it (false); q: stop the script.
+ask() {
+  local answer
+  if [[ $ASSUME_YES == 1 ]]; then return 0; fi
+  while true; do
+    printf '\033[1;36m?\033[0m %s [Y/n/q] ' "$*" >/dev/tty
+    read -r answer </dev/tty || die "No answer (end of input). Run it in a terminal, or with ASSUME_YES=1."
+    case "$answer" in
+      "" | [Yy] | [Yy][Ee][Ss]) return 0 ;;
+      [Nn] | [Nn][Oo])
+        echo "  Skipped."
+        return 1
+        ;;
+      [Qq] | [Qq][Uu][Ii][Tt])
+        echo "Stopped by you. Steps already done are kept; run the script again to continue."
+        exit 0
+        ;;
+      *) echo "  Answer y (yes), n (no, skip this) or q (quit)." >/dev/tty ;;
+    esac
+  done
+}
 trap 'die "line $LINENO failed: $BASH_COMMAND
 Fix the cause and run the script again; finished downloads are kept."' ERR
 
@@ -134,6 +166,9 @@ run_as() {
 
 preflight() {
   step "Checking this server"
+  if [[ $ASSUME_YES != 1 ]] && ! { : </dev/tty; } 2>/dev/null; then
+    die "This script asks before every action, but there is no terminal to ask on. Run it in a terminal, or with ASSUME_YES=1 to answer yes to everything."
+  fi
   [[ $EUID == 0 ]] || die "Run it as root: sudo bash scripts/install-vps.sh (put settings after sudo, for example
   sudo OCR_ENGINES=paddleocr-vl,mineru bash scripts/install-vps.sh)."
   [[ -r /etc/os-release ]] || die "This script needs Ubuntu or Debian."
@@ -182,7 +217,6 @@ preflight() {
 
   RAM_GB=$((($(awk '/^MemTotal/ {print $2}' /proc/meminfo) + 524288) / 1024 / 1024))
   LIMIT_GB="$(memory_limit_gb)"
-  echo "Memory: $RAM_GB GB in this server; the app may use ${LIMIT_GB:-all of it}${LIMIT_GB:+ GB} (MEMORY_MAX=$MEMORY_MAX)."
   local need=0 name
   for name in $SELECTED; do
     case "$name" in
@@ -193,6 +227,13 @@ preflight() {
       chandra) ((need < 24)) && need=24 ;;
     esac
   done
+  # The default limit is too small for the largest engine, but the server has room: give it what it needs.
+  if [[ -z $MEMORY_MAX_GIVEN && -n $LIMIT_GB ]] && ((LIMIT_GB < need && need + 1 <= RAM_GB)); then
+    MEMORY_MAX="${need}G"
+    LIMIT_GB=$need
+    warn "MEMORY_MAX raised from 75% to $MEMORY_MAX: the largest selected engine needs about $need GB. Other services keep $((RAM_GB - need)) GB; if memory runs out, this app is stopped first. To keep 75%, run with MEMORY_MAX=75% (the engine is then skipped)."
+  fi
+  echo "Memory: $RAM_GB GB in this server; the app may use ${LIMIT_GB:-all of it}${LIMIT_GB:+ GB} (MEMORY_MAX=$MEMORY_MAX)."
   ((${LIMIT_GB:-$RAM_GB} >= need)) ||
     warn "The largest selected engine needs about $need GB; with ${LIMIT_GB:-$RAM_GB} GB the app will skip it. Raise MEMORY_MAX or remove it from OCR_ENGINES."
 }
@@ -254,19 +295,30 @@ check_packages() {
 prepare_account() {
   step "Preparing the service account '$APP_USER'"
   if ! id "$APP_USER" >/dev/null 2>&1; then
+    ask "Create the system account '$APP_USER' (no login) with its home in $APP_HOME?" ||
+      die "The app runs as '$APP_USER'; it cannot be installed without it."
     useradd --system --user-group --create-home --home-dir "$APP_HOME" --shell /usr/sbin/nologin "$APP_USER"
   elif [[ "$(getent passwd "$APP_USER" | cut -d: -f6)" != "$APP_HOME" ]]; then
     # An earlier version gave it a home in the project's .vps folder. (The service is stopped, so this is allowed.)
-    usermod --home "$APP_HOME" "$APP_USER"
+    if ask "Move the home of the account '$APP_USER' to $APP_HOME (it is $(getent passwd "$APP_USER" | cut -d: -f6) now)?"; then
+      usermod --home "$APP_HOME" "$APP_USER"
+    fi
+  else
+    echo "The account '$APP_USER' exists, with its home in $APP_HOME."
   fi
-  mkdir -p "$APP_HOME"
-  chown "$APP_USER:" "$APP_HOME"
-  chmod 750 "$APP_HOME"
+  if [[ ! -d $APP_HOME || "$(stat -c '%U %a' "$APP_HOME")" != "$APP_USER 750" ]] &&
+    ask "Create $APP_HOME if needed, owned by '$APP_USER' and closed to other accounts (mode 750)?"; then
+    mkdir -p "$APP_HOME"
+    chown "$APP_USER:" "$APP_HOME"
+    chmod 750 "$APP_HOME"
+  fi
   run_as test -r "$ROOT/backend/NidVerify.slnx" ||
     die "The account '$APP_USER' cannot read $ROOT. Let it enter the folders above the project, for example:
   sudo chmod o+x $(dirname "$ROOT")"
   # Packages, build output and models are written inside these folders.
-  chown -R "$APP_USER:" "$ROOT/services" "$ROOT/backend" "$ROOT/frontend"
+  if ask "Make '$APP_USER' the owner of $ROOT/services, backend and frontend (it installs packages and models there)?"; then
+    chown -R "$APP_USER:" "$ROOT/services" "$ROOT/backend" "$ROOT/frontend"
+  fi
 }
 
 has_sdk10() { "$1" --list-sdks 2>/dev/null | grep '^10\.' >/dev/null; }
@@ -336,12 +388,15 @@ install_toolchains() {
   elif [[ -x $DOTNET_DIR/dotnet ]] && has_sdk10 "$DOTNET_DIR/dotnet"; then
     echo "Using $DOTNET_DIR."
   else
-    echo "No .NET 10 SDK on this server; installing one into $DOTNET_DIR."
+    echo "No .NET 10 SDK on this server."
+    ask "Download the .NET 10 SDK from dot.net (about 200 MB) and install it into $DOTNET_DIR?" ||
+      die "The API cannot be built without the .NET 10 SDK. Install it yourself, then run this again."
     retry curl -fsSL -o "$TMP/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
     retry bash "$TMP/dotnet-install.sh" --channel 10.0 --install-dir "$DOTNET_DIR"
   fi
   # The dotnet command for everyone, unless the server already has one.
-  if [[ $DOTNET_DIR == /usr/local/share/dotnet && ! -e /usr/local/bin/dotnet ]]; then
+  if [[ $DOTNET_DIR == /usr/local/share/dotnet && ! -e /usr/local/bin/dotnet ]] &&
+    ask "Create the command /usr/local/bin/dotnet (a link to $DOTNET_DIR/dotnet)?"; then
     ln -s "$DOTNET_DIR/dotnet" /usr/local/bin/dotnet
   fi
 
@@ -363,6 +418,8 @@ install_toolchains() {
   if [[ -x $UV_BIN ]]; then
     echo "Using $UV_BIN."
   else
+    ask "Download uv from astral.sh and install it as $UV_BIN?" ||
+      die "The Python packages cannot be installed without uv. Install it as $UV_BIN, then run this again."
     retry curl -fsSL -o "$TMP/uv-install.sh" https://astral.sh/uv/install.sh
     retry env UV_INSTALL_DIR="$(dirname "$UV_BIN")" UV_NO_MODIFY_PATH=1 sh "$TMP/uv-install.sh"
   fi
@@ -396,6 +453,7 @@ install_python() {
     IFS=: read -r name folder <<<"$entry"
     skipped "$name" && continue
     step "Installing Python packages: $name"
+    ask "Install the Python packages of $name into services/$folder/.venv (CPU PyTorch; can be several GB)?" || continue
     install_python_service "$folder"
   done
 }
@@ -417,7 +475,9 @@ download_models() {
     if [[ -s $tessdata/eng.traineddata && -s $tessdata/ben.traineddata && -s $tessdata/osd.traineddata ]]; then
       echo "Already downloaded."
     else
-      retry run_as bash "$ROOT/services/ocr-tesseract/scripts/fetch-tessdata.sh"
+      if ask "Download the Tesseract language files into services/ocr-tesseract/tessdata?"; then
+        retry run_as bash "$ROOT/services/ocr-tesseract/scripts/fetch-tessdata.sh"
+      fi
     fi
   fi
 
@@ -426,7 +486,13 @@ download_models() {
     IFS=: read -r name folder <<<"$entry"
     [[ $name == nidverify ]] && continue
     skipped "$name" && continue
-    step "Downloading the $name models (several GB for the large models; this can take a long time)"
+    step "Downloading the $name models"
+    if [[ ! -x $ROOT/services/$folder/.venv/bin/python ]]; then
+      warn "Skipped: the Python packages of $name are not installed."
+      continue
+    fi
+    ask "Download the $name models into services/$folder/models (several GB for the large models; files already there are kept)?" ||
+      continue
     retry download "$folder"
   done
 }
@@ -435,6 +501,9 @@ download_models() {
 # are kept, so changes made on the server stay; OCR_ENGINES given on the command line replaces their OCR_ENGINES.
 configure_api() {
   step "Settings: services/.env, the API's .env and frontend/.env"
+  if ! ask "Write the settings: create the missing .env files from .env.example, with OCR_ENGINES=${SELECTED// /,} (existing files are kept, except OCR_ENGINES when given on the command line)?"; then
+    return 0
+  fi
   save_engines
   sync_api_env "$ENV_FILE"
   # Not used on a server, where your web server forwards /api; made so that the web app builds as elsewhere.
@@ -447,6 +516,7 @@ configure_api() {
 
 build_dotnet() {
   step "Building the NID API"
+  ask "Build the API (dotnet build -c Release, into backend/NidVerify.Api/bin)?" || return 0
   retry run_as dotnet build "$ROOT/backend/NidVerify.Api/NidVerify.Api.csproj" -c Release --nologo -v quiet \
     -nodeReuse:false -p:UseSharedCompilation=false
 }
@@ -457,6 +527,7 @@ build_frontend() {
     echo "Skipped: no Node.js on this server (see above)."
     return 0
   fi
+  ask "Build the web app (npm ci, then npm run build, into frontend/dist)?" || return 0
   cd "$ROOT/frontend"
   # vite.config.ts reads these files even for a build. Your web server uses its own certificate.
   if [[ ! -f .cert/key.pem || ! -f .cert/cert.pem ]]; then
@@ -520,11 +591,24 @@ EOF
 
 install_services() {
   step "Creating and starting the systemd service"
-  local name
+  local name old=""
   for name in $OLD_SERVICES; do
-    systemctl disable --quiet --now "nidverify-$name.service" 2>/dev/null || true
-    rm -f "$UNIT_DIR/nidverify-$name.service"
+    [[ -e $UNIT_DIR/nidverify-$name.service ]] && old="$old nidverify-$name"
   done
+  if [[ -n $old ]] && ask "Stop, disable and delete the services of an earlier version:$old?"; then
+    for name in $OLD_SERVICES; do
+      systemctl disable --quiet --now "nidverify-$name.service" 2>/dev/null || true
+      rm -f "$UNIT_DIR/nidverify-$name.service"
+    done
+  fi
+
+  if ! ask "Write $UNIT_DIR/nidverify-api.service and nidverify.target (MemoryMax=$MEMORY_MAX, lower CPU and disk priority) and turn them on at boot?"; then
+    if [[ -e $UNIT_DIR/nidverify-api.service ]] && ask "Start the service that is already there?"; then
+      systemctl start nidverify.target
+      STARTED=1
+    fi
+    return 0
+  fi
 
   # The engines inherit the API's environment. They default to the CPU too; this keeps an old environment file
   # from changing it. A variable set here wins over the same line in .env. The memory limit lets the app skip
@@ -549,7 +633,10 @@ UNIT
 
   systemctl daemon-reload
   systemctl enable --quiet nidverify.target nidverify-api.service
-  systemctl restart nidverify.target
+  if ask "Start the app now (systemctl restart nidverify.target)?"; then
+    systemctl restart nidverify.target
+    STARTED=1
+  fi
 }
 
 # Prints an nginx site to adapt and add to your own setup. Nothing in /etc/nginx is changed.
@@ -601,6 +688,10 @@ EOF
 
 check_health() {
   step "Waiting for the API and its engines to report ready"
+  if ((!STARTED)); then
+    echo "Skipped: the app was not started."
+    return 0
+  fi
   local url="http://127.0.0.1:$API_PORT/api/health" deadline=$((SECONDS + START_TIMEOUT)) answer=""
   until answer="$(curl -fsS --max-time 180 "$url" 2>/dev/null)" && grep -q '"ok":true' <<<"$answer"; do
     if ((SECONDS >= deadline)); then
@@ -653,9 +744,12 @@ Left by an earlier version and no longer used (delete them to free space):
 main() {
   preflight
   cd "$ROOT"
-  # Free memory for the install; the API is started again at the end.
-  systemctl stop nidverify.target 2>/dev/null || true
   check_packages
+  # Free memory for the install; the API is started again at the end.
+  if systemctl is-active --quiet nidverify.target nidverify-api.service 2>/dev/null &&
+    ask "Stop the running NID Verify service during the install (frees memory; it is started again at the end)?"; then
+    systemctl stop nidverify.target
+  fi
   prepare_account
   install_toolchains
   # Before the long installs, so both .env files exist even if a later step fails.

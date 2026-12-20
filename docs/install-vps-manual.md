@@ -2,10 +2,10 @@
 
 Type these commands one at a time, in order, on the server. They do the same as `scripts/install-vps.sh`.
 
-They assume the project is in `/var/www/nid-verification` and uses the OCR engine `mineru` on a server with 8 GB of
-memory. If your folder is different, change the path in every command.
+They assume the project is in `/var/www/nid-verification` and uses the OCR engines `paddleocr-vl` and `mineru` on a
+server with 8 GB of memory. If your folder is different, change the path in every command.
 
-Nothing here changes nginx or installs Node.js. Where things go:
+Nothing here changes nginx. Node.js is installed only if the server has none (Step 2). Where things go:
 
 | What | Where |
 | --- | --- |
@@ -45,8 +45,34 @@ free -h
 df -h /var/www
 ```
 
-- `node` must be 20.19 or newer (or 22.12 or newer).
-- MinerU needs about 6 GB of memory and 10 GB of free disk.
+- `node` must be 20.19 or newer (or 22.12 or newer). If it says "command not found" or shows an older version,
+  install Node.js as described below.
+- PaddleOCR-VL needs about 7 GB of memory, MinerU about 5 GB. They run one after the other, not at the same time,
+  so 7 GB is enough for both. Both together need about 15 GB of free disk.
+
+#### Install Node.js (only if it is missing or too old)
+
+This installs Node.js 22 with nvm, in your own home folder (`~/.nvm`). It changes nothing for the other services on
+the server, and it is only needed to build the web app (Step 13); the running app does not use Node.js.
+
+```bash
+curl -fsSL -o /tmp/nvm-install.sh https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+bash /tmp/nvm-install.sh
+source ~/.nvm/nvm.sh
+nvm install 22
+nvm alias default 22
+```
+
+Check it:
+
+```bash
+node --version
+npm --version
+```
+
+`node` must now show `v22.` followed by numbers. In a new terminal it works without the `source` line.
+
+#### System packages
 
 The engines need these system packages. If one is missing, install it:
 
@@ -76,7 +102,7 @@ nano backend/NidVerify.Api/.env
 In both files the line must be:
 
 ```
-OCR_ENGINES=mineru
+OCR_ENGINES=paddleocr-vl,mineru
 ```
 
 Save with Ctrl+O, Enter, then close with Ctrl+X.
@@ -165,7 +191,7 @@ ls /var/www/nid-verification/backend
 
 ### Step 9: Install the Python packages
 
-Four folders, the same four commands in each. If a folder already has a `.venv` from an earlier install, delete it
+Five folders, the same four commands in each. If a folder already has a `.venv` from an earlier install, delete it
 first (it points to the old Python): `rm -rf .venv` inside that folder.
 
 The commands install the CPU version of PyTorch and leave out the large NVIDIA libraries.
@@ -197,6 +223,15 @@ uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-hea
 uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/quality-requirements.txt
 ```
 
+**PaddleOCR-VL (OCR):**
+
+```bash
+cd /var/www/nid-verification/services/ocr-paddleocr-vl
+uv venv --python 3.12 .venv
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-header | grep -Ev '^(nvidia-|cuda-|triton==)' > /tmp/paddle-requirements.txt
+uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/paddle-requirements.txt
+```
+
 **MinerU (OCR):**
 
 ```bash
@@ -208,7 +243,7 @@ uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/m
 
 ### Step 10: Download the models
 
-Each command downloads one worker's models (MinerU's are a few GB). Each answers with a line starting `{"ok": true`.
+Each command downloads one worker's models (PaddleOCR-VL's and MinerU's are a few GB each). Each answers with a line starting `{"ok": true`.
 If a download breaks off, run the same command again.
 
 ```bash
@@ -218,6 +253,11 @@ echo '{"command": "download"}' | .venv/bin/python -m app.cli
 
 ```bash
 cd /var/www/nid-verification/services/image-quality
+echo '{"command": "download"}' | .venv/bin/python -m app.cli
+```
+
+```bash
+cd /var/www/nid-verification/services/ocr-paddleocr-vl
 echo '{"command": "download"}' | .venv/bin/python -m app.cli
 ```
 
@@ -306,7 +346,7 @@ Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
 PrivateTmp=true
-MemoryMax=6G
+MemoryMax=7G
 CPUWeight=50
 IOWeight=50
 Nice=10
@@ -317,7 +357,7 @@ Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
 Environment=ASPNETCORE_ENVIRONMENT=Production
 Environment=PYTHON_TIMEOUT_SECONDS=900
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-Environment=NIDVERIFY_MACHINE_MEMORY_GB=6
+Environment=NIDVERIFY_MACHINE_MEMORY_GB=7
 Environment=HF_HUB_DISABLE_TELEMETRY=1
 Environment=MINERU_DEVICE=cpu
 Environment=PADDLEOCR_VL_DEVICE=cpu
@@ -330,8 +370,10 @@ WantedBy=nidverify.target
 ```
 
 The `MemoryMax`, `CPUWeight`, `IOWeight`, `Nice` and `OOMScoreAdjust` lines keep the app from slowing down or
-crowding out your other services: it may use at most 6 GB, gets less CPU when the server is busy, and is the first
-to be stopped if memory runs out.
+crowding out your other services: it may use at most 7 GB (what PaddleOCR-VL needs), gets less CPU when the server
+is busy, and is the first to be stopped if memory runs out. With PaddleOCR-VL this leaves your other services only
+1 GB when it is reading a card. If that is too little, use `MemoryMax=6G` and `NIDVERIFY_MACHINE_MEMORY_GB=6`: the
+app then skips PaddleOCR-VL and uses MinerU only.
 
 Open a second file:
 
@@ -446,7 +488,7 @@ Notes:
 **Update to a new version:** Step 1, Step 7, Steps 8 and 9 (only if packages changed), Step 11, Step 12, Step 13,
 then `sudo systemctl restart nidverify.target`.
 
-**Add another OCR engine** (for example `paddleocr-vl`, folder `services/ocr-paddleocr-vl`): add it to `OCR_ENGINES`
+**Add another OCR engine** (for example `tesseract`, folder `services/ocr-tesseract`): add it to `OCR_ENGINES`
 in both `.env` files (Step 3), then do Steps 8, 9 and 10 for its folder, Step 12, and restart.
 
 ## Remove everything
