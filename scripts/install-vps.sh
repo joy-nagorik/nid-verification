@@ -6,13 +6,16 @@
 # It installs no system packages (apt) and no Node.js: it only checks for the system packages the engines need and
 # prints the apt command for any that are missing, and it builds the web app with the Node.js already on the server
 # (if there is none, it skips the web app). It does not configure nginx or any other web server, and it does not open
-# ports; it writes an example nginx site to .vps/nginx-example.conf for you to add to your own setup.
+# ports; at the end it prints an example nginx site for you to add to your own setup.
 #
-# Everything it downloads or builds stays in the project folder: each engine's environment and models in its
-# services/<engine>/ folder (.venv, models), and uv, Python, the package caches, the built web app and, if the server
-# has no .NET 10 SDK, .NET under .vps/. Outside the project it only creates the service account and writes
-# /etc/systemd/system/nidverify-api.service and nidverify.target. The service has memory and CPU limits, so it
-# cannot starve the other services.
+# Where things go (standard Linux places):
+#   services/<engine>/.venv, models   each engine's Python packages and models, next to its code
+#   backend/.../bin/Release, frontend/dist   the built API and web app (nginx serves frontend/dist)
+#   /var/lib/nidverify                the service account's home: Python 3.12 (installed by uv) and download caches
+#   /usr/local/bin/uv                 uv, which creates the Python environments
+#   /usr/local/share/dotnet           .NET 10, only when the server has no .NET 10 SDK (command: /usr/local/bin/dotnet)
+#   /etc/systemd/system/nidverify-api.service, nidverify.target   the service
+# The service has memory and CPU limits, so it cannot starve the other services.
 #
 # Supported: Ubuntu 24.04 or newer, Debian 12 or newer, on x86_64 or arm64, with systemd.
 #
@@ -53,25 +56,23 @@ ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-900}"
 START_TIMEOUT="${START_TIMEOUT:-900}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-# Everything this script downloads or builds, apart from what goes into services/, frontend/ and backend/.
-INSTALL_DIR="$ROOT/.vps"
-# .NET: the server's own when it has the 10 SDK (set by find_dotnet), else this private copy.
-DOTNET_DIR="$INSTALL_DIR/dotnet"
+# .NET: the server's own when it has the 10 SDK (set by find_dotnet), else installed here.
+DOTNET_DIR=/usr/local/share/dotnet
 # The folder of the server's node and npm (set by find_node); empty when there is none, and the web app is skipped.
 NODE_BIN_DIR=""
 # 1 when the service account cannot run that Node.js (it is in a private home folder): the web app is then built
 # as root, which can, and its files are given back to the service account.
 NODE_AS_ROOT=0
-UV_DIR="$INSTALL_DIR/uv"
+UV_BIN=/usr/local/bin/uv
 # The service account's home: Python (installed by uv) and the uv, npm and NuGet caches. Models are not here:
 # each engine keeps them in services/<engine>/models.
-APP_HOME="$INSTALL_DIR/home"
-WEB_DIR="$INSTALL_DIR/web"
-NGINX_EXAMPLE="$INSTALL_DIR/nginx-example.conf"
+APP_HOME="/var/lib/$APP_USER"
+# The built web app, served by nginx from where it is built.
+WEB_DIR="$ROOT/frontend/dist"
 UNIT_DIR=/etc/systemd/system
-# Left by earlier versions of this script, which installed outside the project and configured nginx. They are not
-# removed automatically; the summary lists what is still there.
-OLD_PLACES="/opt/dotnet /opt/node /opt/uv /var/www/nidverify /var/lib/nidverify /etc/nidverify
+# Left by earlier versions of this script (in the project's .vps folder, or in /opt, and an nginx site). They are
+# not removed automatically; the summary lists what is still there.
+OLD_PLACES="$ROOT/.vps /opt/dotnet /opt/node /opt/uv /var/www/nidverify /etc/nidverify
 /etc/nginx/nidverify.htpasswd /etc/nginx/sites-enabled/nidverify /etc/nginx/sites-available/nidverify"
 PYTHON_VERSION=3.12
 
@@ -125,7 +126,7 @@ retry() {
 run_as() {
   runuser -u "$APP_USER" -- env -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
     HOME="$APP_HOME" USER="$APP_USER" \
-    PATH="$UV_DIR:$DOTNET_DIR:$NODE_BIN_DIR:/usr/local/bin:/usr/bin:/bin" \
+    PATH="$DOTNET_DIR:${NODE_BIN_DIR:+$NODE_BIN_DIR:}/usr/local/bin:/usr/bin:/bin" \
     DOTNET_ROOT="$DOTNET_DIR" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
     UV_PYTHON_PREFERENCE=only-managed UV_HTTP_TIMEOUT=300 HF_HUB_DISABLE_TELEMETRY=1 \
     "$@"
@@ -252,9 +253,12 @@ check_packages() {
 
 prepare_account() {
   step "Preparing the service account '$APP_USER'"
-  id "$APP_USER" >/dev/null 2>&1 ||
-    useradd --system --user-group --no-create-home --home-dir "$APP_HOME" --shell /usr/sbin/nologin "$APP_USER"
-  # An account made by an earlier version keeps its home in /etc/passwd; HOME is set to APP_HOME wherever it runs.
+  if ! id "$APP_USER" >/dev/null 2>&1; then
+    useradd --system --user-group --create-home --home-dir "$APP_HOME" --shell /usr/sbin/nologin "$APP_USER"
+  elif [[ "$(getent passwd "$APP_USER" | cut -d: -f6)" != "$APP_HOME" ]]; then
+    # An earlier version gave it a home in the project's .vps folder. (The service is stopped, so this is allowed.)
+    usermod --home "$APP_HOME" "$APP_USER"
+  fi
   mkdir -p "$APP_HOME"
   chown "$APP_USER:" "$APP_HOME"
   chmod 750 "$APP_HOME"
@@ -327,16 +331,18 @@ find_node() {
 
 install_toolchains() {
   step ".NET 10 SDK"
-  if [[ -x $INSTALL_DIR/dotnet/dotnet ]] && has_sdk10 "$INSTALL_DIR/dotnet/dotnet"; then
-    DOTNET_DIR="$INSTALL_DIR/dotnet"
-    echo "Using $DOTNET_DIR (installed by an earlier run)."
-  elif find_dotnet; then
+  if find_dotnet; then
     echo "Using the server's .NET in $DOTNET_DIR."
+  elif [[ -x $DOTNET_DIR/dotnet ]] && has_sdk10 "$DOTNET_DIR/dotnet"; then
+    echo "Using $DOTNET_DIR."
   else
-    echo "No .NET 10 SDK on this server; installing one into $INSTALL_DIR/dotnet."
-    DOTNET_DIR="$INSTALL_DIR/dotnet"
+    echo "No .NET 10 SDK on this server; installing one into $DOTNET_DIR."
     retry curl -fsSL -o "$TMP/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
     retry bash "$TMP/dotnet-install.sh" --channel 10.0 --install-dir "$DOTNET_DIR"
+  fi
+  # The dotnet command for everyone, unless the server already has one.
+  if [[ $DOTNET_DIR == /usr/local/share/dotnet && ! -e /usr/local/bin/dotnet ]]; then
+    ln -s "$DOTNET_DIR/dotnet" /usr/local/bin/dotnet
   fi
 
   # Node.js is never installed: the server's own builds the web app, which is skipped when there is none.
@@ -354,11 +360,11 @@ install_toolchains() {
   fi
 
   step "uv"
-  if [[ -x $UV_DIR/uv ]]; then
-    echo "Using $UV_DIR."
+  if [[ -x $UV_BIN ]]; then
+    echo "Using $UV_BIN."
   else
     retry curl -fsSL -o "$TMP/uv-install.sh" https://astral.sh/uv/install.sh
-    retry env UV_INSTALL_DIR="$UV_DIR" UV_NO_MODIFY_PATH=1 sh "$TMP/uv-install.sh"
+    retry env UV_INSTALL_DIR="$(dirname "$UV_BIN")" UV_NO_MODIFY_PATH=1 sh "$TMP/uv-install.sh"
   fi
 }
 
@@ -366,7 +372,7 @@ install_python_service() {
   local dir="$ROOT/services/$1" mode="$TMP/$1.txt"
   cd "$dir"
   # Start afresh if the environment is broken (copied from another computer), built for another PyTorch, or made
-  # with a Python outside the project (an earlier version of this script installed it in /var/lib).
+  # with a Python from somewhere else (an earlier version of this script kept it in the project's .vps folder).
   if [[ "$(cat .venv/.torch-build 2>/dev/null || true)" != "$TORCH" ]] ||
     ! grep -q "^home = $APP_HOME/" .venv/pyvenv.cfg 2>/dev/null ||
     ! run_as .venv/bin/python -c '' 2>/dev/null; then
@@ -462,14 +468,12 @@ build_frontend() {
   if ((NODE_AS_ROOT)); then
     # npm runs install scripts as the owner of the folder, so root owns it during the build.
     chown -R root: "$ROOT/frontend"
-    npm_as=(env "PATH=$NODE_BIN_DIR:/usr/local/bin:/usr/bin:/bin" HOME=/root "npm_config_cache=$INSTALL_DIR/npm-cache")
+    npm_as=(env "PATH=$NODE_BIN_DIR:/usr/local/bin:/usr/bin:/bin" HOME=/root)
   fi
   retry "${npm_as[@]}" npm ci --no-audit --no-fund
   "${npm_as[@]}" npm run build
   if ((NODE_AS_ROOT)); then chown -R "$APP_USER:" "$ROOT/frontend"; fi
-  rm -rf "$WEB_DIR"
-  mkdir -p "$WEB_DIR"
-  cp -R dist/. "$WEB_DIR/"
+  # nginx serves the build where it is.
   chmod -R a+rX "$WEB_DIR"
   if id www-data >/dev/null 2>&1 && ! runuser -u www-data -- test -r "$WEB_DIR/index.html"; then
     warn "The web server account www-data cannot read $WEB_DIR. Let it enter the folders above the project:
@@ -548,13 +552,11 @@ UNIT
   systemctl restart nidverify.target
 }
 
-# An nginx site to adapt and add to your own setup. Nothing in /etc/nginx is changed.
-write_nginx_example() {
-  step "Writing an example nginx site (not installed)"
-  cat >"$NGINX_EXAMPLE" <<EOF
-# NID Verify: an example nginx site, written by scripts/install-vps.sh. It is NOT installed or enabled; nothing
-# in /etc/nginx was changed. Adapt it (host name, certificate), then add it to your nginx setup, for example:
-#   sudo cp $NGINX_EXAMPLE /etc/nginx/sites-available/nidverify
+# Prints an nginx site to adapt and add to your own setup. Nothing in /etc/nginx is changed.
+print_nginx_example() {
+  cat <<EOF
+# NID Verify: an example nginx site. Nothing in /etc/nginx was changed. Adapt it (host name, certificate), save it
+# as /etc/nginx/sites-available/nidverify, then:
 #   sudo ln -s /etc/nginx/sites-available/nidverify /etc/nginx/sites-enabled/
 #   sudo nginx -t && sudo systemctl reload nginx
 #
@@ -595,8 +597,6 @@ server {
     }
 }
 EOF
-  chmod 644 "$NGINX_EXAMPLE"
-  echo "$NGINX_EXAMPLE"
 }
 
 check_health() {
@@ -615,13 +615,13 @@ check_health() {
 }
 
 summary() {
-  local private=""
-  if [[ $DOTNET_DIR == "$INSTALL_DIR"/* ]]; then private="$private, .NET"; fi
+  step "Example nginx site (not installed)"
+  print_nginx_example
   step "Done"
   cat <<EOF
 API:       http://127.0.0.1:$API_PORT/api  (only on this server; do not open port $API_PORT in the firewall)
 Web app:   $WEB_DIR  (static files)
-nginx:     not changed. To publish the app, adapt and add $NGINX_EXAMPLE
+nginx:     not changed. To publish the app, adapt the example above and add it to your nginx.
 
 Status:    systemctl status nidverify-api
 Logs:      journalctl -u nidverify-api -f        (the engines' logs appear here too)
@@ -631,8 +631,8 @@ Restart:   sudo systemctl restart nidverify.target
 Stop:      sudo systemctl stop nidverify.target
 Limits:    MemoryMax=$MEMORY_MAX, lower CPU and disk priority (change with MEMORY_MAX=..., then run this again)
 
-Installed: $INSTALL_DIR (uv, Python, caches, web app$private)
-           services/*/.venv and services/*/models (each engine's packages and models)
+Installed: services/*/.venv and services/*/models (each engine's packages and models)
+           $APP_HOME (Python 3.12 and caches), $UV_BIN, .NET in $DOTNET_DIR
 
 This is a research prototype: do not use it for real identity decisions.
 EOF
@@ -656,8 +656,6 @@ main() {
   # Free memory for the install; the API is started again at the end.
   systemctl stop nidverify.target 2>/dev/null || true
   check_packages
-  mkdir -p "$INSTALL_DIR"
-  chmod 755 "$INSTALL_DIR"
   prepare_account
   install_toolchains
   # Before the long installs, so both .env files exist even if a later step fails.
@@ -667,7 +665,6 @@ main() {
   build_dotnet
   build_frontend
   install_services
-  write_nginx_example
   check_health
   summary
 }

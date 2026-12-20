@@ -24,7 +24,7 @@ nid-samples/
 # Python
 .venv/
 
-# Tools, caches and build output of scripts/install-vps.sh
+# Tools and caches of earlier versions of scripts/install-vps.sh
 .vps/
 # The .NET SDK and uv installed by scripts/install-local.sh or dev.sh when none was found
 .tools/

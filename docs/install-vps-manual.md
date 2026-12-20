@@ -1,0 +1,467 @@
+# Installing NID Verify on a server by hand
+
+Type these commands one at a time, in order, on the server. They do the same as `scripts/install-vps.sh`.
+
+They assume the project is in `/var/www/nid-verification` and uses the OCR engine `mineru` on a server with 8 GB of
+memory. If your folder is different, change the path in every command.
+
+Nothing here changes nginx or installs Node.js. Where things go:
+
+| What | Where |
+| --- | --- |
+| Each engine's Python packages and models | `services/<engine>/.venv` and `services/<engine>/models` |
+| Built API and web app | `backend/NidVerify.Api/bin/Release` and `frontend/dist` |
+| Service account `nidverify` (Python 3.12, caches) | `/var/lib/nidverify` |
+| uv | `/usr/local/bin/uv` |
+| .NET 10 (only if the server has none) | `/usr/local/share/dotnet`, command `/usr/local/bin/dotnet` |
+| The service | `/etc/systemd/system/nidverify-api.service` |
+
+---
+
+## Part 1: as your own user
+
+### Step 1: Get the latest code
+
+```bash
+cd /var/www/nid-verification
+sudo chown -R $USER: services backend frontend
+git pull
+```
+
+(The `chown` gives the folders back to you for the pull; Step 7 gives them to the app again.)
+
+If an earlier install made a `.vps` folder in the project, it is no longer used. Delete it:
+
+```bash
+sudo rm -rf /var/www/nid-verification/.vps
+```
+
+### Step 2: Check the server
+
+```bash
+node --version
+npm --version
+free -h
+df -h /var/www
+```
+
+- `node` must be 20.19 or newer (or 22.12 or newer).
+- MinerU needs about 6 GB of memory and 10 GB of free disk.
+
+The engines need these system packages. If one is missing, install it:
+
+```bash
+sudo apt-get install --no-install-recommends --no-upgrade curl git unzip build-essential libicu-dev openssl libgl1 libegl1 libgles2 libglib2.0-0 libgomp1 libsm6 libxext6 libxrender1 libfontconfig1
+```
+
+(`--no-upgrade` leaves packages that are already installed at their version.)
+
+### Step 3: Create the settings files
+
+```bash
+cp services/.env.example services/.env
+cp backend/NidVerify.Api/.env.example backend/NidVerify.Api/.env
+cp frontend/.env.example frontend/.env
+```
+
+Skip a line if that `.env` file already exists and you want to keep it.
+
+Open each of these two files and set the OCR engine line:
+
+```bash
+nano services/.env
+nano backend/NidVerify.Api/.env
+```
+
+In both files the line must be:
+
+```
+OCR_ENGINES=mineru
+```
+
+Save with Ctrl+O, Enter, then close with Ctrl+X.
+
+### Step 4: Create the service account
+
+```bash
+sudo useradd --system --user-group --create-home --home-dir /var/lib/nidverify --shell /usr/sbin/nologin nidverify
+```
+
+If it says the user already exists, set its home instead:
+
+```bash
+sudo usermod --home /var/lib/nidverify nidverify
+sudo mkdir -p /var/lib/nidverify
+sudo chown nidverify: /var/lib/nidverify
+```
+
+Then, in both cases:
+
+```bash
+sudo chmod 750 /var/lib/nidverify
+```
+
+### Step 5: Install .NET 10
+
+Check first whether the server already has it:
+
+```bash
+dotnet --list-sdks
+```
+
+If it shows a line starting with `10.`, skip to Step 6. Otherwise:
+
+```bash
+curl -fsSL -o /tmp/dotnet-install.sh https://dot.net/v1/dotnet-install.sh
+sudo bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/local/share/dotnet
+sudo ln -s /usr/local/share/dotnet/dotnet /usr/local/bin/dotnet
+dotnet --list-sdks
+```
+
+### Step 6: Install uv
+
+Skip this step if `uv --version` already works.
+
+```bash
+curl -fsSL -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
+sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh /tmp/uv-install.sh
+uv --version
+```
+
+### Step 7: Give the project folders to the service account
+
+```bash
+sudo chown -R nidverify: /var/www/nid-verification/services /var/www/nid-verification/backend /var/www/nid-verification/frontend
+sudo chmod 640 /var/www/nid-verification/backend/NidVerify.Api/.env
+```
+
+---
+
+## Part 2: as the service account
+
+### Step 8: Switch to the service account
+
+```bash
+sudo -u nidverify bash
+```
+
+Then set these, once:
+
+```bash
+export HOME=/var/lib/nidverify
+export PATH=/usr/local/bin:/usr/bin:/bin
+export UV_PYTHON_PREFERENCE=only-managed
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export HF_HUB_DISABLE_TELEMETRY=1
+```
+
+Check that it can read the project:
+
+```bash
+ls /var/www/nid-verification/backend
+```
+
+(If it says "Permission denied", type `exit`, run `sudo chmod o+x /var/www`, and repeat this step.)
+
+### Step 9: Install the Python packages
+
+Four folders, the same four commands in each. If a folder already has a `.venv` from an earlier install, delete it
+first (it points to the old Python): `rm -rf .venv` inside that folder.
+
+The commands install the CPU version of PyTorch and leave out the large NVIDIA libraries.
+
+**The package:**
+
+```bash
+cd /var/www/nid-verification/services/nidverify
+uv venv --python 3.12 .venv
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-header | grep -Ev '^(nvidia-|cuda-|triton==)' > /tmp/nidverify-requirements.txt
+uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/nidverify-requirements.txt
+```
+
+**Face models:**
+
+```bash
+cd /var/www/nid-verification/services/face-engines
+uv venv --python 3.12 .venv
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-header | grep -Ev '^(nvidia-|cuda-|triton==)' > /tmp/face-requirements.txt
+uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/face-requirements.txt
+```
+
+**Image quality:**
+
+```bash
+cd /var/www/nid-verification/services/image-quality
+uv venv --python 3.12 .venv
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-header | grep -Ev '^(nvidia-|cuda-|triton==)' > /tmp/quality-requirements.txt
+uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/quality-requirements.txt
+```
+
+**MinerU (OCR):**
+
+```bash
+cd /var/www/nid-verification/services/ocr-mineru
+uv venv --python 3.12 .venv
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-annotate --no-header | grep -Ev '^(nvidia-|cuda-|triton==)' > /tmp/mineru-requirements.txt
+uv pip install --python .venv/bin/python --no-deps --torch-backend cpu -r /tmp/mineru-requirements.txt
+```
+
+### Step 10: Download the models
+
+Each command downloads one worker's models (MinerU's are a few GB). Each answers with a line starting `{"ok": true`.
+If a download breaks off, run the same command again.
+
+```bash
+cd /var/www/nid-verification/services/face-engines
+echo '{"command": "download"}' | .venv/bin/python -m app.cli
+```
+
+```bash
+cd /var/www/nid-verification/services/image-quality
+echo '{"command": "download"}' | .venv/bin/python -m app.cli
+```
+
+```bash
+cd /var/www/nid-verification/services/ocr-mineru
+echo '{"command": "download"}' | .venv/bin/python -m app.cli
+```
+
+### Step 11: Build the API
+
+```bash
+cd /var/www/nid-verification/backend/NidVerify.Api
+dotnet build -c Release
+```
+
+It must end with `Build succeeded`.
+
+### Step 12: Switch back to your own user
+
+```bash
+exit
+```
+
+---
+
+## Part 3: as your own user again
+
+### Step 13: Build the web app
+
+Your Node.js may be in your own home folder, where the service account cannot run it, so you build it yourself.
+
+```bash
+cd /var/www/nid-verification/frontend
+sudo chown -R $USER: /var/www/nid-verification/frontend
+```
+
+The build needs a certificate file (skip these two lines if `.cert/key.pem` already exists):
+
+```bash
+mkdir -p .cert
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -keyout .cert/key.pem -out .cert/cert.pem
+```
+
+```bash
+npm ci
+npm run build
+```
+
+The result is in `frontend/dist`; nginx serves it from there. Make it readable and give the folder back:
+
+```bash
+chmod -R a+rX /var/www/nid-verification/frontend/dist
+sudo chown -R nidverify: /var/www/nid-verification/frontend
+```
+
+### Step 14: Create the service
+
+Check where `dotnet` really is:
+
+```bash
+readlink -f $(which dotnet)
+```
+
+It prints something like `/usr/local/share/dotnet/dotnet`. Use that folder (without the last `/dotnet`) in the
+`ExecStart` and `DOTNET_ROOT` lines below if yours is different.
+
+Open a new file:
+
+```bash
+sudo nano /etc/systemd/system/nidverify-api.service
+```
+
+Paste this, then save (Ctrl+O, Enter) and close (Ctrl+X):
+
+```ini
+[Unit]
+Description=NID Verify: api
+After=network.target
+PartOf=nidverify.target
+
+[Service]
+User=nidverify
+WorkingDirectory=/var/www/nid-verification/backend/NidVerify.Api
+ExecStart=/usr/local/share/dotnet/dotnet /var/www/nid-verification/backend/NidVerify.Api/bin/Release/net10.0/NidVerify.Api.dll --urls http://127.0.0.1:5198
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=6G
+CPUWeight=50
+IOWeight=50
+Nice=10
+OOMScoreAdjust=500
+Environment=HOME=/var/lib/nidverify
+Environment=DOTNET_ROOT=/usr/local/share/dotnet
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=PYTHON_TIMEOUT_SECONDS=900
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=NIDVERIFY_MACHINE_MEMORY_GB=6
+Environment=HF_HUB_DISABLE_TELEMETRY=1
+Environment=MINERU_DEVICE=cpu
+Environment=PADDLEOCR_VL_DEVICE=cpu
+Environment=GLM_OCR_DEVICE=cpu
+Environment=EASYOCR_GPU=false
+Environment=CHANDRA_BACKEND=hf
+
+[Install]
+WantedBy=nidverify.target
+```
+
+The `MemoryMax`, `CPUWeight`, `IOWeight`, `Nice` and `OOMScoreAdjust` lines keep the app from slowing down or
+crowding out your other services: it may use at most 6 GB, gets less CPU when the server is busy, and is the first
+to be stopped if memory runs out.
+
+Open a second file:
+
+```bash
+sudo nano /etc/systemd/system/nidverify.target
+```
+
+Paste this, save and close:
+
+```ini
+[Unit]
+Description=NID Verify
+Wants=nidverify-api.service
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Start it, and have it start at boot:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable nidverify.target nidverify-api.service
+sudo systemctl start nidverify.target
+```
+
+### Step 15: Check that it works
+
+```bash
+systemctl status nidverify-api
+```
+
+It must say `active (running)`. Press `q` to leave.
+
+```bash
+curl http://127.0.0.1:5198/api/health
+```
+
+The answer must contain `"ok":true`. The first time can take a minute. If it does not work, look at the log:
+
+```bash
+journalctl -u nidverify-api -n 50
+```
+
+---
+
+## Step 16 (optional): Publish it with your nginx
+
+Nothing above changed nginx. To open the app in a browser, add a site to your nginx. Create the file:
+
+```bash
+sudo nano /etc/nginx/sites-available/nidverify
+```
+
+Paste this, and change `nid.example.com` and the two certificate lines to your own:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name nid.example.com;
+    ssl_certificate     /etc/letsencrypt/live/nid.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/nid.example.com/privkey.pem;
+
+    root /var/www/nid-verification/frontend/dist;
+    client_max_body_size 32m;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5198;
+        proxy_set_header Host localhost;
+        proxy_set_header Authorization "";
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 600s;
+    }
+}
+```
+
+Turn it on, test, and reload nginx:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/nidverify /etc/nginx/sites-enabled/nidverify
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+Notes:
+
+- It must be HTTPS: the browser allows the camera (live check) only on HTTPS pages.
+- The app has no login and handles ID cards. To add a password, run
+  `sudo htpasswd -c /etc/nginx/nidverify.htpasswd admin` and add these two lines inside `server { }`:
+  `auth_basic "NID Verify";` and `auth_basic_user_file /etc/nginx/nidverify.htpasswd;`
+- Do not open port 5198 in the firewall.
+
+---
+
+## Everyday commands
+
+| What | Command |
+| --- | --- |
+| Status | `systemctl status nidverify-api` |
+| Live log | `journalctl -u nidverify-api -f` |
+| Restart (after changing `backend/NidVerify.Api/.env`) | `sudo systemctl restart nidverify.target` |
+| Stop | `sudo systemctl stop nidverify.target` |
+| Start | `sudo systemctl start nidverify.target` |
+
+**Update to a new version:** Step 1, Step 7, Steps 8 and 9 (only if packages changed), Step 11, Step 12, Step 13,
+then `sudo systemctl restart nidverify.target`.
+
+**Add another OCR engine** (for example `paddleocr-vl`, folder `services/ocr-paddleocr-vl`): add it to `OCR_ENGINES`
+in both `.env` files (Step 3), then do Steps 8, 9 and 10 for its folder, Step 12, and restart.
+
+## Remove everything
+
+```bash
+sudo systemctl stop nidverify.target
+sudo systemctl disable nidverify.target nidverify-api.service
+sudo rm /etc/systemd/system/nidverify-api.service
+sudo rm /etc/systemd/system/nidverify.target
+sudo systemctl daemon-reload
+sudo userdel nidverify
+sudo rm -rf /var/lib/nidverify
+cd /var/www/nid-verification
+sudo bash scripts/clean.sh
+```
+
+(`clean.sh` lists what it will delete in the project folder and asks before deleting. `/usr/local/bin/uv` and
+`/usr/local/share/dotnet` can stay for other uses, or be deleted with `sudo rm`.)

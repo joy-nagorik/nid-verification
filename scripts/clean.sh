@@ -11,7 +11,8 @@
 #   scripts/clean.sh --keep-env       keep the .env files (your settings)
 #
 # samples/ (real ID cards and face photos for testing) is always kept; pass --samples to remove it too.
-# Stop scripts/dev.sh first. On a server installed with install-vps.sh, run it with sudo: .vps/ belongs to root.
+# Stop scripts/dev.sh first. On a server installed with install-vps.sh, run it with sudo: the files belong to the
+# service account there.
 # Started as "sh script.sh": run again with bash, which the rest of the script needs.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
