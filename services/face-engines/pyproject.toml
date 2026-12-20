@@ -1,0 +1,26 @@
+[project]
+name = "face-engines"
+version = "1.0.0"
+description = "Face engines worker (command line, JSON on stdin/stdout): FaceAiSharp, MediaPipe, YuNet, InsightFace, MiniFASNet and Face Landmarker"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "insightface>=0.7.3",
+    "mediapipe>=0.10.14",
+    "numpy",
+    "onnxruntime>=1.18",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+    "torch>=2.4",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.uv]
+# InsightFace asks for opencv-python and MediaPipe for opencv-contrib-python. Both install the same
+# "cv2" folder, so only the larger one (contrib) is installed.
+override-dependencies = ["opencv-python; sys_platform == 'never'"]

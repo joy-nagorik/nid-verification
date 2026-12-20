@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="NidVerify.Api/NidVerify.Api.csproj" />
+  <Project Path="NidVerify.Tests/NidVerify.Tests.csproj" />
+</Solution>

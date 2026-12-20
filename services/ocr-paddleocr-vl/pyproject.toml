@@ -1,0 +1,22 @@
+[project]
+name = "ocr-paddleocr-vl"
+version = "1.0.0"
+description = "Command-line OCR worker built on the PaddleOCR-VL vision-language model"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "huggingface-hub>=2.5.0",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+    "torch",
+    "torchvision",
+    "transformers>=5.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -1,0 +1,215 @@
+"""Model selection: the engines this package can run, how the NID pipeline uses each one, and which can run here.
+
+The caller (the NID API, from its .env) chooses the models; this module only checks the choice and describes them.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import psutil
+
+PACKAGE_DIR = Path(__file__).resolve().parent.parent
+# The engine folders sit next to this package, each with its own environment.
+ENGINES_DIR = Path(os.getenv("NIDVERIFY_ENGINES_DIR", PACKAGE_DIR.parent)).resolve()
+
+
+class InputError(Exception):
+    """A problem with the request or the images; the caller should fix it (exit code 2)."""
+
+
+# ---------------------------------------------------------------- OCR
+
+
+@dataclass(frozen=True)
+class PassPlan:
+    """One reading of the card. variant: "color", "enhanced", "binary" or "beside-photo"."""
+
+    name: str
+    variant: str
+    languages: str
+    psm: int | None = None  # Tesseract only
+    task: str | None = None  # vision-language models only
+
+
+@dataclass(frozen=True)
+class OcrEngine:
+    id: str
+    name: str
+    # Width, in pixels, the card is resized to before this engine reads it.
+    card_width: int
+    passes: tuple[PassPlan, ...]
+    # The worker folder under ENGINES_DIR; None for Tesseract, which runs in this process.
+    folder: str | None
+    # Memory, in GB, the computer needs to run it on the CPU: its measured peak plus room for the rest.
+    min_memory_gb: float = 0
+
+    @property
+    def back_passes(self) -> tuple[PassPlan, ...]:
+        """The back's address is in Bangla, and it has no portrait to read beside."""
+        return tuple(p for p in self.passes if p.variant != "beside-photo" and "bn" in p.languages.split(","))
+
+
+OCR_ENGINES: dict[str, OcrEngine] = {
+    e.id: e
+    for e in [
+        # Several passes, because each one reads some fields better than the others.
+        # The first pass also supplies the raw text and boxes shown to the user.
+        OcrEngine(
+            "tesseract",
+            "Tesseract OCR",
+            2000,
+            (
+                PassPlan("mixed", "enhanced", "bn,en", psm=3),
+                PassPlan("mixed-binary", "binary", "bn,en", psm=6),
+                PassPlan("english", "enhanced", "en", psm=3),
+                PassPlan("english-sparse", "enhanced", "en", psm=11),
+            ),
+            folder=None,
+            min_memory_gb=2,
+        ),
+        # A neural model: it gets the colour image, with no binarising or sharpening.
+        OcrEngine(
+            "easyocr",
+            "EasyOCR",
+            1600,
+            (PassPlan("mixed", "color", "bn,en"), PassPlan("english", "color", "en")),
+            folder="ocr-easyocr",
+            min_memory_gb=14,
+        ),
+        # The model decides the script itself. On whole cards it sometimes skips the column of fields next to
+        # the portrait, so that region is also read on its own. 1200 px is about its 1M pixel limit.
+        OcrEngine(
+            "paddleocr-vl",
+            "PaddleOCR-VL",
+            1200,
+            (
+                PassPlan("card", "color", "bn,en", task="ocr"),
+                PassPlan("beside-photo", "beside-photo", "bn,en", task="ocr"),
+            ),
+            folder="ocr-paddleocr-vl",
+            min_memory_gb=7,
+        ),
+        # Like PaddleOCR-VL, a text-only vision-language model, so it gets the same two views.
+        OcrEngine(
+            "glm-ocr",
+            "GLM-OCR",
+            1200,
+            (
+                PassPlan("card", "color", "bn,en", task="ocr"),
+                PassPlan("beside-photo", "beside-photo", "bn,en", task="ocr"),
+            ),
+            folder="ocr-glm",
+            min_memory_gb=8,
+        ),
+        # MinerU finds the layout itself.
+        OcrEngine("mineru", "MinerU", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-mineru", min_memory_gb=5),
+        # One pass only: the model is large and slow.
+        OcrEngine(
+            "chandra", "Chandra OCR", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-chandra", min_memory_gb=24
+        ),
+    ]
+}
+
+UPSCALERS = ("off", "fsrcnn", "edsr", "lanczos")
+QUALITY_FOLDER = "image-quality"
+
+
+# ---------------------------------------------------------------- faces
+
+FACE_FOLDER = "face-engines"
+
+
+@dataclass(frozen=True)
+class FaceEngine:
+    id: str
+    name: str
+    # Any of "detect", "match", "passive", "active".
+    tasks: tuple[str, ...] = field(default_factory=tuple)
+
+
+FACE_ENGINES: dict[str, FaceEngine] = {
+    e.id: e
+    for e in [
+        FaceEngine("faceaisharp", "FaceAiSharp", ("detect", "match", "active")),
+        FaceEngine("mediapipe", "MediaPipe", ("detect",)),
+        FaceEngine("yunet", "YuNet", ("detect",)),
+        FaceEngine("insightface", "InsightFace", ("match",)),
+        FaceEngine("minifasnet", "MiniFASNet", ("passive",)),
+        FaceEngine("face-landmarker", "MediaPipe Face Landmarker", ("active",)),
+    ]
+}
+
+# Finds and turns the card upright before OCR, and locates the portrait.
+CARD_FACE_DETECTOR = "faceaisharp"
+
+
+# ---------------------------------------------------------------- selection
+
+
+def ids(text: str | None) -> list[str]:
+    """Ids separated by commas, without blanks or repeats, in order."""
+    return list(dict.fromkeys(part.strip().lower() for part in (text or "").split(",") if part.strip()))
+
+
+def select_ocr(text: str | None) -> list[OcrEngine]:
+    chosen = ids(text)
+    if not chosen:
+        raise InputError("No OCR engine is selected. Set OCR_ENGINES in the API's .env.")
+    unknown = [i for i in chosen if i not in OCR_ENGINES]
+    if unknown:
+        raise InputError(f"Unknown OCR engine '{unknown[0]}'. Use one of: {', '.join(OCR_ENGINES)}.")
+    return [OCR_ENGINES[i] for i in chosen]
+
+
+def select_face(text: str | None, task: str) -> list[FaceEngine]:
+    offered = [e for e in FACE_ENGINES.values() if task in e.tasks]
+    chosen = []
+    for engine_id in ids(text):
+        engine = FACE_ENGINES.get(engine_id)
+        if engine is None or task not in engine.tasks:
+            raise InputError(
+                f"'{engine_id}' cannot do the {task} task. Use one of: {', '.join(e.id for e in offered)}."
+            )
+        chosen.append(engine)
+    return chosen
+
+
+def select_upscaler(text: str | None) -> str:
+    value = (text or "fsrcnn").strip().lower()
+    if value not in UPSCALERS:
+        raise InputError(f"Unknown upscaler '{value}'. Use one of: {', '.join(UPSCALERS)}.")
+    return value
+
+
+# ---------------------------------------------------------------- where things run
+
+
+def worker_python(folder: str) -> Path:
+    """The Python of an engine folder's own environment."""
+    venv = ENGINES_DIR / folder / ".venv"
+    return venv / "Scripts" / "python.exe" if sys.platform == "win32" else venv / "bin" / "python"
+
+
+def machine_memory_gb() -> float:
+    """Physical memory, or NIDVERIFY_MACHINE_MEMORY_GB for a container whose limit is not detected."""
+    configured = os.getenv("NIDVERIFY_MACHINE_MEMORY_GB")
+    if configured:
+        return float(configured)
+    return psutil.virtual_memory().total / 1024**3
+
+
+def ocr_skip_reason(engine: OcrEngine) -> str | None:
+    """Why this computer cannot run the engine on its CPU, or None if it can."""
+    if engine.folder is not None and not worker_python(engine.folder).exists():
+        return f"{engine.name} is not installed: run 'uv sync' in services/{engine.folder}."
+    memory = machine_memory_gb()
+    if memory < engine.min_memory_gb:
+        return (
+            f"{engine.name} needs about {engine.min_memory_gb:.0f} GB of memory on a CPU; "
+            f"this computer has {memory:.1f} GB."
+        )
+    return None

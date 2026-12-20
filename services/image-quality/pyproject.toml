@@ -1,0 +1,20 @@
+[project]
+name = "image-quality"
+version = "1.0.0"
+description = "Command-line worker: checks whether an image is good enough for OCR and upscales it when it is too small"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy",
+    # dnn_superres (EDSR, FSRCNN) is only in the contrib build. OpenCV 5 reads models as ONNX only and
+    # cannot load the TensorFlow .pb files.
+    "opencv-contrib-python-headless>=4.10,<5",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

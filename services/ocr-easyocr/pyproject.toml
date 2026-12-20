@@ -1,0 +1,18 @@
+[project]
+name = "ocr-easyocr"
+version = "1.0.0"
+description = "Command-line OCR worker built on EasyOCR"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "easyocr>=1.7.2",
+    "numpy",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

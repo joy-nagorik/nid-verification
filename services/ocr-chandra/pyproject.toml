@@ -1,0 +1,21 @@
+[project]
+name = "ocr-chandra"
+version = "1.0.0"
+description = "Command-line OCR worker built on the Chandra OCR 2 model"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "chandra-ocr[hf]>=0.3,<0.4",
+    "huggingface-hub>=1.0",
+    "mlx-vlm>=0.8,<0.9; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

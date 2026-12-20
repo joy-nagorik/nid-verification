@@ -1,0 +1,30 @@
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# Node
+node_modules/
+dist/
+
+# Tesseract models (downloaded by scripts/fetch-tessdata.sh)
+*.traineddata
+*.traineddata.part
+
+# OS / editors
+.DS_Store
+.env*
+!.env.example
+
+# Never commit real ID cards or face photos used for testing
+samples/
+
+# Python
+.venv/
+
+# Tools, caches and build output of scripts/install-vps.sh
+.vps/
+# The .NET SDK and uv installed by scripts/install-local.sh or dev.sh when none was found
+.tools/
+__pycache__/

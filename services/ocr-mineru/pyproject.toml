@@ -1,0 +1,21 @@
+[project]
+name = "ocr-mineru"
+version = "1.0.0"
+description = "Command-line OCR worker built on the MinerU document parser"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "beautifulsoup4",
+    # Pinned to one minor release, because releasing the models relies on internal classes.
+    "mineru[torch]>=4.2,<4.3",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

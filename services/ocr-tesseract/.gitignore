@@ -1,0 +1,6 @@
+bin/
+obj/
+*.user
+# Downloaded by scripts/fetch-tessdata.sh
+*.traineddata
+*.traineddata.part

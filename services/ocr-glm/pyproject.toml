@@ -1,0 +1,22 @@
+[project]
+name = "ocr-glm"
+version = "1.0.0"
+description = "Command-line OCR worker built on the GLM-OCR vision-language model"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "huggingface-hub>=1.0",
+    "pillow",
+    "psutil",
+    "pydantic>=2",
+    "torch",
+    "torchvision",
+    "transformers>=5.10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

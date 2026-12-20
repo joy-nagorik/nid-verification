@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "recording": "20261123-074608_hotline_2002_9000_1795419968.8.wav",
+  "kind": "hotline",
+  "pbxUniqueId": "1795419968.8",
+  "recordedAt": "2026-11-23T07:46:08+00:00",
+  "durationSeconds": 95.8,
+  "participants": [
+    {
+      "role": "customer",
+      "label": "Customer",
+      "number": "2002"
+    },
+    {
+      "role": "hotline",
+      "label": "Hotline / Agent",
+      "number": "9000"
+    }
+  ],
+  "languages": [
+    "en"
+  ],
+  "segments": [
+    {
+      "start": 0.4,
+      "end": 57.21,
+      "speaker": "hotline",
+      "number": "9000",
+      "language": "en",
+      "text": "All our agents are busy right now. Please stay on the line."
+    },
+    {
+      "start": 49.3,
+      "end": 71.57,
+      "speaker": "customer",
+      "number": "2002",
+      "language": "en",
+      "text": "Góla eitthi."
+    },
+    {
+      "start": 71.57,
+      "end": 77.88,
+      "speaker": "customer",
+      "number": "2002",
+      "language": "en",
+      "text": "Sogla a-tlý."
+    },
+    {
+      "start": 77.88,
+      "end": 83.14,
+      "speaker": "customer",
+      "number": "2002",
+      "language": "en",
+      "text": "Ertu all of a-tlý?"
+    },
+    {
+      "start": 83.14,
+      "end": 92.68,
+      "speaker": "customer",
+      "number": "2002",
+      "language": "en",
+      "text": "Hann tilki að marga þessu hongið henni."
+    },
+    {
+      "start": 92.68,
+      "end": 94.1,
+      "speaker": "customer",
+      "number": "2002",
+      "language": "en",
+      "text": "Mér þeirr í lítið."
+    }
+  ],
+  "text": "All our agents are busy right now. Please stay on the line. Góla eitthi. Sogla a-tlý. Ertu all of a-tlý? Hann tilki að marga þessu hongið henni. Mér þeirr í lítið.",
+  "transcribedAt": "2026-11-23T07:48:23+00:00",
+  "model": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+}
