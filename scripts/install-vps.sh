@@ -27,9 +27,10 @@
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
 #                      image-quality models are always installed. The API's .env chooses what each request runs.
-#   NODE               path of the node program to use, when root does not find it (for example a Node.js
-#                      installed with nvm: NODE=$(which node)). Node.js 20.19+ or 22.12+ is needed.
-#   INSTALL_NODE       1 installs a private Node.js 22 into .vps/node instead of using the server's
+#   NODE               path of the node program to use. By default the script finds the server's Node.js itself:
+#                      on root's PATH, in /usr/local/bin or /usr/bin, or the one of the user who ran sudo (nvm, fnm,
+#                      volta, n). Only when there is none does it install a private Node.js 22 into .vps/node.
+#   INSTALL_NODE       1 installs a private Node.js 22 into .vps/node even when the server has one
 #   API_PORT           port of the API on 127.0.0.1 (default: 5198)
 #   MEMORY_MAX         memory limit of the API and its engines, as systemd takes it: 10G, 75% (default) or infinity.
 #                      Engines that need more are skipped; a request that goes over is stopped, not other services.
@@ -58,6 +59,9 @@ INSTALL_DIR="$ROOT/.vps"
 DOTNET_DIR="$INSTALL_DIR/dotnet"
 NODE_DIR="$INSTALL_DIR/node"
 NODE_BIN_DIR="$NODE_DIR/bin"
+# 1 when the service account cannot run that Node.js (it is in a private home folder): the web app is then built
+# as root, which can, and its files are given back to the service account.
+NODE_AS_ROOT=0
 UV_DIR="$INSTALL_DIR/uv"
 # The service account's home: Python (installed by uv) and the uv, npm and NuGet caches. Models are not here:
 # each engine keeps them in services/<engine>/models.
@@ -275,29 +279,51 @@ find_dotnet() {
   DOTNET_DIR="$(dirname "$candidate")"
 }
 
-node_ok() {
+# Whether a node program is recent enough for the web app's build tools (Vite: 20.19+ or 22.12+).
+node_recent() {
   "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=12)||(a===20&&b>=19)?0:1)' \
-    2>/dev/null && [[ -x "$(dirname "$1")/npm" ]]
+    2>/dev/null
 }
 
-# The server's Node.js (NODE, or node on root's PATH); sets NODE_BIN_DIR. npm must be next to it.
+# Places where Node.js may already be, best first: NODE, root's PATH, the system folders, then the Node.js of the
+# user who ran sudo, which root's PATH does not include (nvm, fnm, volta and n install into the home folder).
+node_candidates() {
+  if [[ -n $NODE ]]; then echo "$NODE"; fi
+  command -v node 2>/dev/null || true
+  printf '%s\n' /usr/local/bin/node /usr/bin/node /snap/bin/node
+  if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+    local home
+    home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+    # The user's own interactive shell knows where nvm and the like put node.
+    timeout 20 runuser -u "$SUDO_USER" -- bash -ic 'command -v node' </dev/null 2>/dev/null | tail -n 1 || true
+    if [[ -n $home ]]; then
+      compgen -G "$home/.nvm/versions/node/*/bin/node" | sort -V -r || true
+      compgen -G "$home/.local/share/fnm/node-versions/*/installation/bin/node" | sort -V -r || true
+      printf '%s\n' "$home/.volta/bin/node" "$home/n/bin/node" "$home/.local/bin/node"
+    fi
+  fi
+}
+
+# The server's Node.js, preferring a recent enough one; sets NODE_BIN_DIR and NODE_AS_ROOT. npm must be next to it.
 find_node() {
-  local candidate
-  for candidate in "$NODE" "$(command -v node 2>/dev/null || true)" /usr/local/bin/node /usr/bin/node; do
-    [[ -n $candidate && -x $candidate ]] || continue
-    node_ok "$candidate" || continue
-    run_as "$candidate" --version >/dev/null 2>&1 || {
-      warn "The account '$APP_USER' cannot run $candidate (installed in a private home folder?)."
-      continue
-    }
-    NODE_BIN_DIR="$(dirname "$candidate")"
-    return 0
+  local candidate pass
+  for pass in recent any; do
+    while IFS= read -r candidate; do
+      [[ $candidate == /* && -x $candidate && -x "$(dirname "$candidate")/npm" ]] || continue
+      "$candidate" --version >/dev/null 2>&1 || continue
+      if [[ $pass == recent ]] && ! node_recent "$candidate"; then continue; fi
+      NODE_BIN_DIR="$(dirname "$candidate")"
+      if run_as "$candidate" --version >/dev/null 2>&1; then NODE_AS_ROOT=0; else NODE_AS_ROOT=1; fi
+      return 0
+    done < <(node_candidates)
   done
   return 1
 }
 
 install_private_node() {
   local base=https://nodejs.org/dist/latest-v22.x file
+  # The archive is .tar.xz.
+  command -v xz >/dev/null || apt-get install -y -q --no-install-recommends --no-upgrade xz-utils
   retry curl -fsSL -o "$TMP/SHASUMS256.txt" "$base/SHASUMS256.txt"
   file="$(grep -o "node-v[0-9.]*-linux-$NODE_ARCH\.tar\.xz" "$TMP/SHASUMS256.txt")"
   retry curl -fL -o "$TMP/$file" "$base/$file"
@@ -322,22 +348,25 @@ install_toolchains() {
   fi
 
   step "Node.js"
-  if ((INSTALL_NODE)); then
-    NODE_BIN_DIR="$NODE_DIR/bin"
-    if [[ -x $NODE_BIN_DIR/node ]] && node_ok "$NODE_BIN_DIR/node"; then
-      echo "Using $NODE_BIN_DIR (installed by an earlier run)."
-    else
-      echo "INSTALL_NODE=1: installing Node.js 22 into $NODE_DIR."
-      install_private_node
-    fi
-  elif find_node; then
+  if ((INSTALL_NODE == 0)) && find_node; then
     echo "Using the server's Node.js $("$NODE_BIN_DIR/node" --version) in $NODE_BIN_DIR."
+    if ((NODE_AS_ROOT)); then
+      echo "The '$APP_USER' account cannot run it there, so the web app is built as root."
+    fi
+    node_recent "$NODE_BIN_DIR/node" ||
+      warn "The web app's build tools need Node.js 20.19+ or 22.12+; the build may fail with this version. If it
+  does, update Node.js, or run with INSTALL_NODE=1 to use a private Node.js 22 for this app only."
+  elif [[ -x $NODE_DIR/bin/node ]] && node_recent "$NODE_DIR/bin/node"; then
+    NODE_BIN_DIR="$NODE_DIR/bin"
+    echo "Using $NODE_BIN_DIR (installed by an earlier run)."
   else
-    die "No usable Node.js 20.19+ or 22.12+ (with npm) was found for root and the '$APP_USER' account.
-  If it is installed with nvm or in a home folder, either pass its path and let '$APP_USER' read it:
-    sudo NODE=\$(which node) bash scripts/install-vps.sh
-  or let this script install a private copy into .vps/node:
-    sudo INSTALL_NODE=1 bash scripts/install-vps.sh"
+    if ((INSTALL_NODE)); then
+      echo "INSTALL_NODE=1: installing Node.js 22 into $NODE_DIR."
+    else
+      echo "No Node.js on this server; installing Node.js 22 into $NODE_DIR for this app only."
+    fi
+    install_private_node
+    NODE_BIN_DIR="$NODE_DIR/bin"
   fi
 
   step "uv"
@@ -441,8 +470,15 @@ build_frontend() {
     run_as openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost \
       -keyout .cert/key.pem -out .cert/cert.pem 2>/dev/null
   fi
-  retry run_as npm ci --no-audit --no-fund
-  run_as npm run build
+  local npm_as=(run_as)
+  if ((NODE_AS_ROOT)); then
+    # npm runs install scripts as the owner of the folder, so root owns it during the build.
+    chown -R root: "$ROOT/frontend"
+    npm_as=(env "PATH=$NODE_BIN_DIR:/usr/local/bin:/usr/bin:/bin" HOME=/root "npm_config_cache=$INSTALL_DIR/npm-cache")
+  fi
+  retry "${npm_as[@]}" npm ci --no-audit --no-fund
+  "${npm_as[@]}" npm run build
+  if ((NODE_AS_ROOT)); then chown -R "$APP_USER:" "$ROOT/frontend"; fi
   rm -rf "$WEB_DIR"
   mkdir -p "$WEB_DIR"
   cp -R dist/. "$WEB_DIR/"
