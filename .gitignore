@@ -19,6 +19,7 @@ dist/
 
 # Never commit real ID cards or face photos used for testing
 samples/
+nid-samples/
 
 # Python
 .venv/

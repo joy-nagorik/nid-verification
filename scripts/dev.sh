@@ -4,6 +4,8 @@
 #   NID API   http://localhost:5198
 # The OCR and face engines do not listen anywhere: the API runs the Python package (services/nidverify) as a
 # command for each request, and it starts each engine in that engine's own environment.
+# Started as "sh script.sh": run again with bash, which the rest of the script needs.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 API="$ROOT/backend/NidVerify.Api"

@@ -92,6 +92,10 @@ On Windows, run `uv sync` in `services/nidverify` and in each engine folder, set
 
 The camera works on `localhost`. To open the app from a phone, you need to serve it over HTTPS.
 
+To start again from a fresh clone, `scripts/clean.sh` removes everything Git ignores (environments, models,
+`node_modules`, build output, `.env` files). It lists what it would remove and asks first; `-n` only lists, and
+`--keep-models` / `--keep-env` keep the downloads or your settings. It never removes `samples/` unless given `--samples`.
+
 ### CPU only
 
 Every model runs on the CPU, also on a computer with a GPU, so that it behaves as a server without one. Each OCR

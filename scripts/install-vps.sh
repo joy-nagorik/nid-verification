@@ -33,6 +33,8 @@
 #   APP_USER           account that runs the API (default: nidverify, created if missing)
 #   ENGINE_TIMEOUT     seconds the API waits for one Python command (default: 900)
 #   START_TIMEOUT      seconds to wait for the API and its engines to report ready (default: 900)
+# Started as "sh script.sh": run again with bash, which the rest of the script needs.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -Eeuo pipefail
 umask 022
 
@@ -124,7 +126,8 @@ run_as() {
 
 preflight() {
   step "Checking this server"
-  [[ $EUID == 0 ]] || die "Run this script with sudo."
+  [[ $EUID == 0 ]] || die "Run it as root: sudo bash scripts/install-vps.sh (put settings after sudo, for example
+  sudo OCR_ENGINES=paddleocr-vl,mineru bash scripts/install-vps.sh)."
   [[ -r /etc/os-release ]] || die "This script needs Ubuntu or Debian."
   # shellcheck disable=SC1091
   . /etc/os-release

@@ -13,6 +13,8 @@
 #
 # It is safe to run again, for example after "git pull". Stop scripts/dev.sh first.
 # A first install of every engine needs about 25 GB of disk, mostly models, and can take a long time.
+# Started as "sh script.sh": run again with bash, which the rest of the script needs.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
