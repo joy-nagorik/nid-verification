@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Installs NID Verify on a Linux server that already runs other services: the missing system packages, the Python
-# package and the engines and models chosen in services/.env, the API and the web app, and one systemd service that
-# keeps the API running on 127.0.0.1. Only the API runs as a service; it runs the engines as commands per request.
+# Installs NID Verify on a Linux server that already runs other services: the Python package and the engines and
+# models chosen in services/.env, the API and the web app, and one systemd service that keeps the API running on
+# 127.0.0.1. Only the API runs as a service; it runs the engines as commands per request.
 #
-# It does not configure nginx or any other web server, and it does not open ports. It writes an example nginx site to
-# .vps/nginx-example.conf for you to add to your own setup. It uses the Node.js already on the server.
+# It installs no system packages (apt) and no Node.js: it only checks for the system packages the engines need and
+# prints the apt command for any that are missing, and it builds the web app with the Node.js already on the server
+# (if there is none, it skips the web app). It does not configure nginx or any other web server, and it does not open
+# ports; it writes an example nginx site to .vps/nginx-example.conf for you to add to your own setup.
 #
 # Everything it downloads or builds stays in the project folder: each engine's environment and models in its
 # services/<engine>/ folder (.venv, models), and uv, Python, the package caches, the built web app and, if the server
-# has no .NET 10 SDK, .NET under .vps/. Outside the project it only installs missing system packages (apt, never
-# upgrading installed ones), creates the service account and writes /etc/systemd/system/nidverify-api.service and
-# nidverify.target. The service has memory and CPU limits, so it cannot starve the other services.
+# has no .NET 10 SDK, .NET under .vps/. Outside the project it only creates the service account and writes
+# /etc/systemd/system/nidverify-api.service and nidverify.target. The service has memory and CPU limits, so it
+# cannot starve the other services.
 #
 # Supported: Ubuntu 24.04 or newer, Debian 12 or newer, on x86_64 or arm64, with systemd.
 #
@@ -27,10 +29,9 @@
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
 #                      image-quality models are always installed. The API's .env chooses what each request runs.
-#   NODE               path of the node program to use. By default the script finds the server's Node.js itself:
-#                      on root's PATH, in /usr/local/bin or /usr/bin, or the one of the user who ran sudo (nvm, fnm,
-#                      volta, n). Only when there is none does it install a private Node.js 22 into .vps/node.
-#   INSTALL_NODE       1 installs a private Node.js 22 into .vps/node even when the server has one
+#   NODE               path of the node program to build the web app with. By default the script finds the server's
+#                      Node.js itself: on root's PATH, in /usr/local/bin or /usr/bin, or the one of the user who ran
+#                      sudo (nvm, fnm, volta, n). It never installs Node.js.
 #   API_PORT           port of the API on 127.0.0.1 (default: 5198)
 #   MEMORY_MAX         memory limit of the API and its engines, as systemd takes it: 10G, 75% (default) or infinity.
 #                      Engines that need more are skipped; a request that goes over is stopped, not other services.
@@ -45,7 +46,6 @@ umask 022
 # Every model runs on the CPU, so PyTorch is always the CPU build, even on a server with a GPU.
 TORCH=cpu
 NODE="${NODE:-}"
-INSTALL_NODE="${INSTALL_NODE:-0}"
 API_PORT="${API_PORT:-5198}"
 MEMORY_MAX="${MEMORY_MAX:-75%}"
 APP_USER="${APP_USER:-nidverify}"
@@ -55,10 +55,10 @@ START_TIMEOUT="${START_TIMEOUT:-900}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Everything this script downloads or builds, apart from what goes into services/, frontend/ and backend/.
 INSTALL_DIR="$ROOT/.vps"
-# .NET and Node.js: the server's own when suitable (set by find_dotnet and find_node), else these private copies.
+# .NET: the server's own when it has the 10 SDK (set by find_dotnet), else this private copy.
 DOTNET_DIR="$INSTALL_DIR/dotnet"
-NODE_DIR="$INSTALL_DIR/node"
-NODE_BIN_DIR="$NODE_DIR/bin"
+# The folder of the server's node and npm (set by find_node); empty when there is none, and the web app is skipped.
+NODE_BIN_DIR=""
 # 1 when the service account cannot run that Node.js (it is in a private home folder): the web app is then built
 # as root, which can, and its files are given back to the service account.
 NODE_AS_ROOT=0
@@ -146,8 +146,7 @@ preflight() {
     *) die "Only Ubuntu and Debian are supported (this is ${ID:-unknown})." ;;
   esac
   case "$(uname -m)" in
-    x86_64) NODE_ARCH=x64 ;;
-    aarch64) NODE_ARCH=arm64 ;;
+    x86_64 | aarch64) ;;
     *) die "Unsupported processor: $(uname -m)." ;;
   esac
   [[ -d /run/systemd/system ]] || die "systemd is not running. Use a normal server, not a plain container."
@@ -161,7 +160,6 @@ preflight() {
   [[ "$API_PORT" =~ ^[0-9]+$ ]] && ((API_PORT > 0 && API_PORT < 65536)) || die "API_PORT must be a port number."
   [[ "$MEMORY_MAX" =~ ^([0-9]+[KMGT]?|[0-9]{1,2}%|100%|infinity)$ ]] ||
     die "MEMORY_MAX must be like 10G, 75% or infinity (this is $MEMORY_MAX)."
-  [[ "$INSTALL_NODE" == 0 || "$INSTALL_NODE" == 1 ]] || die "INSTALL_NODE must be 0 or 1."
 
   # The API's port must be free, unless this app already listens on it.
   if [[ -n "$(ss -H -ltn "sport = :$API_PORT" 2>/dev/null)" ]] &&
@@ -222,33 +220,33 @@ installed() {
   return 1
 }
 
-install_packages() {
-  step "Installing missing system packages"
-  export DEBIAN_FRONTEND=noninteractive
+# Checks for the system packages the app needs; installs nothing. Missing ones are listed with the apt command.
+check_packages() {
+  step "Checking system packages (nothing is installed)"
   # The libgl, libegl and libgles libraries are loaded by OpenCV and MediaPipe; libicu by .NET; openssl makes the
   # certificate the web app's build reads; build-essential compiles Python packages that have no ready build.
   local wanted=(
     ca-certificates curl git unzip build-essential libicu-dev openssl
     libgl1 libegl1 libgles2 libglib2.0-0 libgomp1 libsm6 libxext6 libxrender1 libfontconfig1
   )
-  if ((INSTALL_NODE)); then wanted+=(xz-utils); fi
   # Only the tesseract OCR engine uses it.
   if selected tesseract; then wanted+=(tesseract-ocr); fi
 
   local missing=() package
   for package in "${wanted[@]}"; do installed "$package" || missing+=("$package"); done
   if ((${#missing[@]} == 0)); then
-    echo "All installed."
+    echo "All present."
   else
-    echo "Installing: ${missing[*]}"
-    apt-get update -q
-    # --no-upgrade: a package that is already installed is left at its version.
-    apt-get install -y -q --no-install-recommends --no-upgrade "${missing[@]}"
+    warn "Missing system packages: ${missing[*]}
+  This script does not install them. Without them some engines fail to start. To install them:
+    sudo apt-get install --no-install-recommends --no-upgrade ${missing[*]}"
   fi
+  command -v curl >/dev/null || die "curl is needed to download .NET, uv and the models: sudo apt-get install curl"
   if selected tesseract; then
     local version
-    version="$(tesseract --version 2>&1)"
-    [[ "$version" == "tesseract 5"* ]] || die "Tesseract 5 is needed. Found: ${version%%$'\n'*}"
+    version="$(tesseract --version 2>&1 || true)"
+    [[ "$version" == "tesseract 5"* ]] ||
+      warn "The tesseract engine needs Tesseract 5 (found: ${version%%$'\n'*}); the app will report it unavailable."
   fi
 }
 
@@ -320,19 +318,6 @@ find_node() {
   return 1
 }
 
-install_private_node() {
-  local base=https://nodejs.org/dist/latest-v22.x file
-  # The archive is .tar.xz.
-  command -v xz >/dev/null || apt-get install -y -q --no-install-recommends --no-upgrade xz-utils
-  retry curl -fsSL -o "$TMP/SHASUMS256.txt" "$base/SHASUMS256.txt"
-  file="$(grep -o "node-v[0-9.]*-linux-$NODE_ARCH\.tar\.xz" "$TMP/SHASUMS256.txt")"
-  retry curl -fL -o "$TMP/$file" "$base/$file"
-  (cd "$TMP" && grep " $file\$" SHASUMS256.txt | sha256sum -c -)
-  rm -rf "$NODE_DIR"
-  mkdir -p "$NODE_DIR"
-  tar -xJf "$TMP/$file" -C "$NODE_DIR" --strip-components=1 --no-same-owner
-}
-
 install_toolchains() {
   step ".NET 10 SDK"
   if [[ -x $INSTALL_DIR/dotnet/dotnet ]] && has_sdk10 "$INSTALL_DIR/dotnet/dotnet"; then
@@ -347,26 +332,18 @@ install_toolchains() {
     retry bash "$TMP/dotnet-install.sh" --channel 10.0 --install-dir "$DOTNET_DIR"
   fi
 
-  step "Node.js"
-  if ((INSTALL_NODE == 0)) && find_node; then
+  # Node.js is never installed: the server's own builds the web app, which is skipped when there is none.
+  step "Node.js (not installed; the server's own is used)"
+  if find_node; then
     echo "Using the server's Node.js $("$NODE_BIN_DIR/node" --version) in $NODE_BIN_DIR."
     if ((NODE_AS_ROOT)); then
       echo "The '$APP_USER' account cannot run it there, so the web app is built as root."
     fi
     node_recent "$NODE_BIN_DIR/node" ||
-      warn "The web app's build tools need Node.js 20.19+ or 22.12+; the build may fail with this version. If it
-  does, update Node.js, or run with INSTALL_NODE=1 to use a private Node.js 22 for this app only."
-  elif [[ -x $NODE_DIR/bin/node ]] && node_recent "$NODE_DIR/bin/node"; then
-    NODE_BIN_DIR="$NODE_DIR/bin"
-    echo "Using $NODE_BIN_DIR (installed by an earlier run)."
+      warn "The web app's build tools need Node.js 20.19+ or 22.12+; the build may fail with this version."
   else
-    if ((INSTALL_NODE)); then
-      echo "INSTALL_NODE=1: installing Node.js 22 into $NODE_DIR."
-    else
-      echo "No Node.js on this server; installing Node.js 22 into $NODE_DIR for this app only."
-    fi
-    install_private_node
-    NODE_BIN_DIR="$NODE_DIR/bin"
+    NODE_BIN_DIR=""
+    warn "No Node.js with npm found; the web app is not built. Build it later with: cd frontend && npm ci && npm run build"
   fi
 
   step "uv"
@@ -463,6 +440,10 @@ build_dotnet() {
 
 build_frontend() {
   step "Building the web app"
+  if [[ -z $NODE_BIN_DIR ]]; then
+    echo "Skipped: no Node.js on this server (see above)."
+    return 0
+  fi
   cd "$ROOT/frontend"
   # vite.config.ts reads these files even for a build. Your web server uses its own certificate.
   if [[ ! -f .cert/key.pem || ! -f .cert/cert.pem ]]; then
@@ -629,7 +610,6 @@ check_health() {
 summary() {
   local private=""
   if [[ $DOTNET_DIR == "$INSTALL_DIR"/* ]]; then private="$private, .NET"; fi
-  if [[ $NODE_BIN_DIR == "$INSTALL_DIR"/* ]]; then private="$private, Node.js"; fi
   step "Done"
   cat <<EOF
 API:       http://127.0.0.1:$API_PORT/api  (only on this server; do not open port $API_PORT in the firewall)
@@ -668,7 +648,7 @@ main() {
   cd "$ROOT"
   # Free memory for the install; the API is started again at the end.
   systemctl stop nidverify.target 2>/dev/null || true
-  install_packages
+  check_packages
   mkdir -p "$INSTALL_DIR"
   chmod 755 "$INSTALL_DIR"
   prepare_account
