@@ -1,35 +1,38 @@
 #!/usr/bin/env bash
-# Installs NID Verify on a Linux server: system packages, .NET, Node.js, uv, the Python package and the
-# engines and models chosen in services/.env, the web app, a systemd service for the API and an HTTPS reverse proxy (nginx).
-# Only the API runs as a service; it runs the engines as commands for each request.
+# Installs NID Verify on a Linux server that already runs other services: the missing system packages, the Python
+# package and the engines and models chosen in services/.env, the API and the web app, and one systemd service that
+# keeps the API running on 127.0.0.1. Only the API runs as a service; it runs the engines as commands per request.
+#
+# It does not configure nginx or any other web server, and it does not open ports. It writes an example nginx site to
+# .vps/nginx-example.conf for you to add to your own setup. It uses the Node.js already on the server.
 #
 # Everything it downloads or builds stays in the project folder: each engine's environment and models in its
-# services/<engine>/ folder (.venv, models), and .NET, Node.js, uv, Python, the package caches, the built web app,
-# the certificate and the login file under .vps/. Outside the project it only installs system packages (apt), creates the service account and writes
-# two small registration files: /etc/systemd/system/nidverify-api.service (+ nidverify.target) and
-# /etc/nginx/sites-available/nidverify. A Let's Encrypt certificate stays in /etc/letsencrypt, where certbot renews it.
+# services/<engine>/ folder (.venv, models), and uv, Python, the package caches, the built web app and, if the server
+# has no .NET 10 SDK, .NET under .vps/. Outside the project it only installs missing system packages (apt, never
+# upgrading installed ones), creates the service account and writes /etc/systemd/system/nidverify-api.service and
+# nidverify.target. The service has memory and CPU limits, so it cannot starve the other services.
 #
 # Supported: Ubuntu 24.04 or newer, Debian 12 or newer, on x86_64 or arm64, with systemd.
 #
-# Usage, from the project folder, wherever you cloned it (the service account and nginx must be able to enter it:
-# under /root it fails; under /home/<you>, run "sudo chmod o+x /home/<you>" first):
-#   sudo scripts/install-vps.sh
-#   sudo DOMAIN=nid.example.com LETSENCRYPT_EMAIL=you@example.com scripts/install-vps.sh
-#   sudo OCR_ENGINES=tesseract,mineru scripts/install-vps.sh
+# Usage, from the project folder, wherever you cloned it (the service account must be able to enter it: under /root
+# it fails; under /home/<you>, run "sudo chmod o+x /home/<you>" first):
+#   sudo bash scripts/install-vps.sh
+#   sudo OCR_ENGINES=paddleocr-vl,mineru MEMORY_MAX=10G bash scripts/install-vps.sh
 #
 # It is safe to run again, for example after "git pull". Pass the same settings each time.
 #
-# Settings (environment variables):
-#   DOMAIN             host name that points to this server (default: none, answer on the IP address)
-#   LETSENCRYPT_EMAIL  with DOMAIN, get a trusted certificate; otherwise a self-signed one is used
+# Settings (environment variables, put after sudo):
 #   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract easyocr paddleocr-vl glm-ocr mineru
 #                      chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
 #                      image-quality models are always installed. The API's .env chooses what each request runs.
-#   AUTH_USER          user name for the login prompt (default: admin)
-#   AUTH_PASSWORD      password for the login prompt (default: generated on the first run)
-#   ENABLE_AUTH        0 removes the login prompt. Only for a server that others cannot reach.
+#   NODE               path of the node program to use, when root does not find it (for example a Node.js
+#                      installed with nvm: NODE=$(which node)). Node.js 20.19+ or 22.12+ is needed.
+#   INSTALL_NODE       1 installs a private Node.js 22 into .vps/node instead of using the server's
+#   API_PORT           port of the API on 127.0.0.1 (default: 5198)
+#   MEMORY_MAX         memory limit of the API and its engines, as systemd takes it: 10G, 75% (default) or infinity.
+#                      Engines that need more are skipped; a request that goes over is stopped, not other services.
 #   APP_USER           account that runs the API (default: nidverify, created if missing)
 #   ENGINE_TIMEOUT     seconds the API waits for one Python command (default: 900)
 #   START_TIMEOUT      seconds to wait for the API and its engines to report ready (default: 900)
@@ -38,13 +41,12 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -Eeuo pipefail
 umask 022
 
-DOMAIN="${DOMAIN:-}"
-LETSENCRYPT_EMAIL="${LETSENCRYPT_EMAIL:-}"
 # Every model runs on the CPU, so PyTorch is always the CPU build, even on a server with a GPU.
 TORCH=cpu
-AUTH_USER="${AUTH_USER:-admin}"
-AUTH_PASSWORD="${AUTH_PASSWORD:-}"
-ENABLE_AUTH="${ENABLE_AUTH:-1}"
+NODE="${NODE:-}"
+INSTALL_NODE="${INSTALL_NODE:-0}"
+API_PORT="${API_PORT:-5198}"
+MEMORY_MAX="${MEMORY_MAX:-75%}"
 APP_USER="${APP_USER:-nidverify}"
 ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-900}"
 START_TIMEOUT="${START_TIMEOUT:-900}"
@@ -52,19 +54,21 @@ START_TIMEOUT="${START_TIMEOUT:-900}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Everything this script downloads or builds, apart from what goes into services/, frontend/ and backend/.
 INSTALL_DIR="$ROOT/.vps"
+# .NET and Node.js: the server's own when suitable (set by find_dotnet and find_node), else these private copies.
 DOTNET_DIR="$INSTALL_DIR/dotnet"
 NODE_DIR="$INSTALL_DIR/node"
+NODE_BIN_DIR="$NODE_DIR/bin"
 UV_DIR="$INSTALL_DIR/uv"
 # The service account's home: Python (installed by uv) and the uv, npm and NuGet caches. Models are not here:
 # each engine keeps them in services/<engine>/models.
 APP_HOME="$INSTALL_DIR/home"
 WEB_DIR="$INSTALL_DIR/web"
-TLS_DIR="$INSTALL_DIR/tls"
-HTPASSWD="$INSTALL_DIR/htpasswd"
+NGINX_EXAMPLE="$INSTALL_DIR/nginx-example.conf"
 UNIT_DIR=/etc/systemd/system
-# Where earlier versions of this script installed. Their certificate and login file are copied over; the rest can
-# be deleted by hand (the summary lists what is still there).
-OLD_PLACES="/opt/dotnet /opt/node /opt/uv /var/www/nidverify /var/lib/nidverify /etc/nidverify /etc/nginx/nidverify.htpasswd"
+# Left by earlier versions of this script, which installed outside the project and configured nginx. They are not
+# removed automatically; the summary lists what is still there.
+OLD_PLACES="/opt/dotnet /opt/node /opt/uv /var/www/nidverify /var/lib/nidverify /etc/nidverify
+/etc/nginx/nidverify.htpasswd /etc/nginx/sites-enabled/nidverify /etc/nginx/sites-available/nidverify"
 PYTHON_VERSION=3.12
 
 ENV_FILE="$ROOT/backend/NidVerify.Api/.env"
@@ -82,7 +86,6 @@ PYTHON_FOLDERS=(
   face-engines:face-engines
   image-quality:image-quality
 )
-API_PORT=5198
 # Services of earlier versions, which ran each engine on its own port. They are removed.
 OLD_SERVICES="easyocr paddleocr-vl glm mineru chandra face-engines image-quality tesseract face"
 
@@ -118,7 +121,7 @@ retry() {
 run_as() {
   runuser -u "$APP_USER" -- env -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
     HOME="$APP_HOME" USER="$APP_USER" \
-    PATH="$UV_DIR:$DOTNET_DIR:$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin" \
+    PATH="$UV_DIR:$DOTNET_DIR:$NODE_BIN_DIR:/usr/local/bin:/usr/bin:/bin" \
     DOTNET_ROOT="$DOTNET_DIR" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
     UV_PYTHON_PREFERENCE=only-managed UV_HTTP_TIMEOUT=300 HF_HUB_DISABLE_TELEMETRY=1 \
     "$@"
@@ -149,14 +152,22 @@ preflight() {
     die "$ROOT does not look like the project folder."
   [[ "$ROOT" =~ ^[A-Za-z0-9/._-]+$ ]] || die "The project path may not contain spaces or special characters: $ROOT"
 
-  local name
   echo "OCR engines to install: $SELECTED"
-  [[ -z "$DOMAIN" || "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "DOMAIN must be a plain host name."
-  [[ -z "$LETSENCRYPT_EMAIL" || -n "$DOMAIN" ]] || die "LETSENCRYPT_EMAIL needs DOMAIN."
   [[ "$ENGINE_TIMEOUT" =~ ^[0-9]+$ && "$START_TIMEOUT" =~ ^[0-9]+$ ]] || die "Timeouts must be whole seconds."
+  [[ "$API_PORT" =~ ^[0-9]+$ ]] && ((API_PORT > 0 && API_PORT < 65536)) || die "API_PORT must be a port number."
+  [[ "$MEMORY_MAX" =~ ^([0-9]+[KMGT]?|[0-9]{1,2}%|100%|infinity)$ ]] ||
+    die "MEMORY_MAX must be like 10G, 75% or infinity (this is $MEMORY_MAX)."
+  [[ "$INSTALL_NODE" == 0 || "$INSTALL_NODE" == 1 ]] || die "INSTALL_NODE must be 0 or 1."
+
+  # The API's port must be free, unless this app already listens on it.
+  if [[ -n "$(ss -H -ltn "sport = :$API_PORT" 2>/dev/null)" ]] &&
+    ! systemctl is-active --quiet nidverify-api.service 2>/dev/null; then
+    die "Port $API_PORT is already used by another program (see: sudo ss -ltnp 'sport = :$API_PORT').
+  Choose another one, for example: sudo API_PORT=5298 bash scripts/install-vps.sh"
+  fi
 
   # Rough sizes in GB: packages plus models.
-  local disk=15 ram_gb disk_gb
+  local disk=12 disk_gb
   skipped easyocr || disk=$((disk + 3))
   skipped paddleocr-vl || disk=$((disk + 4))
   skipped glm-ocr || disk=$((disk + 5))
@@ -165,60 +176,76 @@ preflight() {
   disk_gb=$(($(df -Pk "$ROOT" | awk 'NR==2 {print $4}') / 1024 / 1024))
   ((disk_gb >= disk)) ||
     warn "$disk_gb GB of disk is free; a first install needs about $disk GB. Reruns need much less."
-  ram_gb=$((($(awk '/^MemTotal/ {print $2}' /proc/meminfo) + 524288) / 1024 / 1024))
-  ((ram_gb >= 15)) || warn "This server has $ram_gb GB of memory. 16 GB or more is recommended; engines may be killed."
-  if ! skipped chandra && ((ram_gb < 24)); then
-    warn "Chandra OCR on a CPU needs more than 20 GB of memory; the app will skip it here. Remove it from OCR_ENGINES."
-  fi
+
+  RAM_GB=$((($(awk '/^MemTotal/ {print $2}' /proc/meminfo) + 524288) / 1024 / 1024))
+  LIMIT_GB="$(memory_limit_gb)"
+  echo "Memory: $RAM_GB GB in this server; the app may use ${LIMIT_GB:-all of it}${LIMIT_GB:+ GB} (MEMORY_MAX=$MEMORY_MAX)."
+  local need=0 name
+  for name in $SELECTED; do
+    case "$name" in
+      easyocr) ((need < 14)) && need=14 ;;
+      paddleocr-vl) ((need < 7)) && need=7 ;;
+      glm-ocr) ((need < 8)) && need=8 ;;
+      mineru) ((need < 5)) && need=5 ;;
+      chandra) ((need < 24)) && need=24 ;;
+    esac
+  done
+  ((${LIMIT_GB:-$RAM_GB} >= need)) ||
+    warn "The largest selected engine needs about $need GB; with ${LIMIT_GB:-$RAM_GB} GB the app will skip it. Raise MEMORY_MAX or remove it from OCR_ENGINES."
+}
+
+# MEMORY_MAX in whole GB, empty for no limit. The app skips engines that need more (NIDVERIFY_MACHINE_MEMORY_GB).
+memory_limit_gb() {
+  local value="$MEMORY_MAX"
+  case "$value" in
+    infinity) echo "" ;;
+    *%) echo $((RAM_GB * ${value%\%} / 100)) ;;
+    *T) echo $((${value%T} * 1024)) ;;
+    *G) echo "${value%G}" ;;
+    *M) echo $((${value%M} / 1024)) ;;
+    *K) echo $((${value%K} / 1024 / 1024)) ;;
+    *) echo $((value / 1024 / 1024 / 1024)) ;;
+  esac
+}
+
+# Whether a package (or its t64 successor, as on Ubuntu 24.04) is installed.
+installed() {
+  local name status
+  for name in "$1" "${1}t64"; do
+    status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$name" 2>/dev/null || true)"
+    [[ $status == ii* ]] && return 0
+  done
+  return 1
 }
 
 install_packages() {
-  step "Installing system packages"
+  step "Installing missing system packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -q
-  # The libgl, libegl and libgles libraries are loaded by OpenCV and MediaPipe.
-  local packages=(
-    ca-certificates curl git xz-utils unzip build-essential libicu-dev
+  # The libgl, libegl and libgles libraries are loaded by OpenCV and MediaPipe; libicu by .NET; openssl makes the
+  # certificate the web app's build reads; build-essential compiles Python packages that have no ready build.
+  local wanted=(
+    ca-certificates curl git unzip build-essential libicu-dev openssl
     libgl1 libegl1 libgles2 libglib2.0-0 libgomp1 libsm6 libxext6 libxrender1 libfontconfig1
-    nginx openssl apache2-utils
   )
+  if ((INSTALL_NODE)); then wanted+=(xz-utils); fi
   # Only the tesseract OCR engine uses it.
-  selected tesseract && packages+=(tesseract-ocr)
-  apt-get install -y -q --no-install-recommends "${packages[@]}"
+  if selected tesseract; then wanted+=(tesseract-ocr); fi
+
+  local missing=() package
+  for package in "${wanted[@]}"; do installed "$package" || missing+=("$package"); done
+  if ((${#missing[@]} == 0)); then
+    echo "All installed."
+  else
+    echo "Installing: ${missing[*]}"
+    apt-get update -q
+    # --no-upgrade: a package that is already installed is left at its version.
+    apt-get install -y -q --no-install-recommends --no-upgrade "${missing[@]}"
+  fi
   if selected tesseract; then
     local version
     version="$(tesseract --version 2>&1)"
     [[ "$version" == "tesseract 5"* ]] || die "Tesseract 5 is needed. Found: ${version%%$'\n'*}"
   fi
-}
-
-install_toolchains() {
-  step "Installing the .NET 10 SDK"
-  if [[ -x $DOTNET_DIR/dotnet ]] && "$DOTNET_DIR/dotnet" --list-sdks | grep '^10\.' >/dev/null; then
-    echo "Already installed."
-  else
-    retry curl -fsSL -o "$TMP/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
-    retry bash "$TMP/dotnet-install.sh" --channel 10.0 --install-dir "$DOTNET_DIR"
-  fi
-
-  step "Installing Node.js 22"
-  if [[ -x $NODE_DIR/bin/node ]] &&
-    "$NODE_DIR/bin/node" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=12)?0:1)'; then
-    echo "Already installed."
-  else
-    local base=https://nodejs.org/dist/latest-v22.x file
-    retry curl -fsSL -o "$TMP/SHASUMS256.txt" "$base/SHASUMS256.txt"
-    file="$(grep -o "node-v[0-9.]*-linux-$NODE_ARCH\.tar\.xz" "$TMP/SHASUMS256.txt")"
-    retry curl -fL -o "$TMP/$file" "$base/$file"
-    (cd "$TMP" && grep " $file\$" SHASUMS256.txt | sha256sum -c -)
-    rm -rf "$NODE_DIR"
-    mkdir -p "$NODE_DIR"
-    tar -xJf "$TMP/$file" -C "$NODE_DIR" --strip-components=1 --no-same-owner
-  fi
-
-  step "Installing uv"
-  retry curl -fsSL -o "$TMP/uv-install.sh" https://astral.sh/uv/install.sh
-  retry env UV_INSTALL_DIR="$UV_DIR" UV_NO_MODIFY_PATH=1 sh "$TMP/uv-install.sh"
 }
 
 prepare_account() {
@@ -234,6 +261,92 @@ prepare_account() {
   sudo chmod o+x $(dirname "$ROOT")"
   # Packages, build output and models are written inside these folders.
   chown -R "$APP_USER:" "$ROOT/services" "$ROOT/backend" "$ROOT/frontend"
+}
+
+has_sdk10() { "$1" --list-sdks 2>/dev/null | grep '^10\.' >/dev/null; }
+
+# The server's .NET when it has the 10 SDK and the service account can run it; sets DOTNET_DIR.
+find_dotnet() {
+  local candidate
+  candidate="$(command -v dotnet 2>/dev/null || true)"
+  [[ -n $candidate ]] || return 1
+  candidate="$(readlink -f "$candidate")"
+  has_sdk10 "$candidate" && run_as "$candidate" --version >/dev/null 2>&1 || return 1
+  DOTNET_DIR="$(dirname "$candidate")"
+}
+
+node_ok() {
+  "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=12)||(a===20&&b>=19)?0:1)' \
+    2>/dev/null && [[ -x "$(dirname "$1")/npm" ]]
+}
+
+# The server's Node.js (NODE, or node on root's PATH); sets NODE_BIN_DIR. npm must be next to it.
+find_node() {
+  local candidate
+  for candidate in "$NODE" "$(command -v node 2>/dev/null || true)" /usr/local/bin/node /usr/bin/node; do
+    [[ -n $candidate && -x $candidate ]] || continue
+    node_ok "$candidate" || continue
+    run_as "$candidate" --version >/dev/null 2>&1 || {
+      warn "The account '$APP_USER' cannot run $candidate (installed in a private home folder?)."
+      continue
+    }
+    NODE_BIN_DIR="$(dirname "$candidate")"
+    return 0
+  done
+  return 1
+}
+
+install_private_node() {
+  local base=https://nodejs.org/dist/latest-v22.x file
+  retry curl -fsSL -o "$TMP/SHASUMS256.txt" "$base/SHASUMS256.txt"
+  file="$(grep -o "node-v[0-9.]*-linux-$NODE_ARCH\.tar\.xz" "$TMP/SHASUMS256.txt")"
+  retry curl -fL -o "$TMP/$file" "$base/$file"
+  (cd "$TMP" && grep " $file\$" SHASUMS256.txt | sha256sum -c -)
+  rm -rf "$NODE_DIR"
+  mkdir -p "$NODE_DIR"
+  tar -xJf "$TMP/$file" -C "$NODE_DIR" --strip-components=1 --no-same-owner
+}
+
+install_toolchains() {
+  step ".NET 10 SDK"
+  if [[ -x $INSTALL_DIR/dotnet/dotnet ]] && has_sdk10 "$INSTALL_DIR/dotnet/dotnet"; then
+    DOTNET_DIR="$INSTALL_DIR/dotnet"
+    echo "Using $DOTNET_DIR (installed by an earlier run)."
+  elif find_dotnet; then
+    echo "Using the server's .NET in $DOTNET_DIR."
+  else
+    echo "No .NET 10 SDK on this server; installing one into $INSTALL_DIR/dotnet."
+    DOTNET_DIR="$INSTALL_DIR/dotnet"
+    retry curl -fsSL -o "$TMP/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
+    retry bash "$TMP/dotnet-install.sh" --channel 10.0 --install-dir "$DOTNET_DIR"
+  fi
+
+  step "Node.js"
+  if ((INSTALL_NODE)); then
+    NODE_BIN_DIR="$NODE_DIR/bin"
+    if [[ -x $NODE_BIN_DIR/node ]] && node_ok "$NODE_BIN_DIR/node"; then
+      echo "Using $NODE_BIN_DIR (installed by an earlier run)."
+    else
+      echo "INSTALL_NODE=1: installing Node.js 22 into $NODE_DIR."
+      install_private_node
+    fi
+  elif find_node; then
+    echo "Using the server's Node.js $("$NODE_BIN_DIR/node" --version) in $NODE_BIN_DIR."
+  else
+    die "No usable Node.js 20.19+ or 22.12+ (with npm) was found for root and the '$APP_USER' account.
+  If it is installed with nvm or in a home folder, either pass its path and let '$APP_USER' read it:
+    sudo NODE=\$(which node) bash scripts/install-vps.sh
+  or let this script install a private copy into .vps/node:
+    sudo INSTALL_NODE=1 bash scripts/install-vps.sh"
+  fi
+
+  step "uv"
+  if [[ -x $UV_DIR/uv ]]; then
+    echo "Using $UV_DIR."
+  else
+    retry curl -fsSL -o "$TMP/uv-install.sh" https://astral.sh/uv/install.sh
+    retry env UV_INSTALL_DIR="$UV_DIR" UV_NO_MODIFY_PATH=1 sh "$TMP/uv-install.sh"
+  fi
 }
 
 install_python_service() {
@@ -305,7 +418,7 @@ configure_api() {
   step "Settings: services/.env, the API's .env and frontend/.env"
   save_engines
   sync_api_env "$ENV_FILE"
-  # Not used on a server, where nginx forwards /api; made so that the web app builds as it does elsewhere.
+  # Not used on a server, where your web server forwards /api; made so that the web app builds as elsewhere.
   frontend_env
   chown "$APP_USER:" "$SERVICES_ENV" "$ENV_FILE" "$ROOT/frontend/.env"
   chmod 640 "$ENV_FILE"
@@ -322,7 +435,7 @@ build_dotnet() {
 build_frontend() {
   step "Building the web app"
   cd "$ROOT/frontend"
-  # vite.config.ts reads these files even for a build. nginx uses its own certificate.
+  # vite.config.ts reads these files even for a build. Your web server uses its own certificate.
   if [[ ! -f .cert/key.pem || ! -f .cert/cert.pem ]]; then
     run_as mkdir -p .cert
     run_as openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost \
@@ -334,9 +447,10 @@ build_frontend() {
   mkdir -p "$WEB_DIR"
   cp -R dist/. "$WEB_DIR/"
   chmod -R a+rX "$WEB_DIR"
-  runuser -u www-data -- test -r "$WEB_DIR/index.html" ||
-    die "nginx (user www-data) cannot read $WEB_DIR. Let it enter the folders above the project, for example:
+  if id www-data >/dev/null 2>&1 && ! runuser -u www-data -- test -r "$WEB_DIR/index.html"; then
+    warn "The web server account www-data cannot read $WEB_DIR. Let it enter the folders above the project:
   sudo chmod o+x $(dirname "$ROOT")"
+  fi
   cd "$ROOT"
 }
 
@@ -359,6 +473,13 @@ Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
 PrivateTmp=true
+# Share the server: at most MEMORY_MAX for the API and every engine it starts, less CPU and disk time than other
+# services when they are busy, and the first to be stopped if the server runs out of memory.
+MemoryMax=$MEMORY_MAX
+CPUWeight=50
+IOWeight=50
+Nice=10
+OOMScoreAdjust=500
 EOF
     for variable in "$@"; do echo "Environment=$variable"; done
     cat <<EOF
@@ -378,11 +499,14 @@ install_services() {
   done
 
   # The engines inherit the API's environment. They default to the CPU too; this keeps an old environment file
-  # from changing it. A variable set here wins over the same line in .env.
+  # from changing it. A variable set here wins over the same line in .env. The memory limit lets the app skip
+  # engines that would not fit instead of being stopped while reading.
+  local memory=()
+  if [[ -n $LIMIT_GB ]]; then memory=("NIDVERIFY_MACHINE_MEMORY_GB=$LIMIT_GB"); fi
   write_unit api "$ROOT/backend/NidVerify.Api" \
     "$DOTNET_DIR/dotnet $ROOT/backend/NidVerify.Api/bin/Release/net10.0/NidVerify.Api.dll --urls http://127.0.0.1:$API_PORT" \
     "HOME=$APP_HOME" "DOTNET_ROOT=$DOTNET_DIR" DOTNET_CLI_TELEMETRY_OPTOUT=1 ASPNETCORE_ENVIRONMENT=Production \
-    "PYTHON_TIMEOUT_SECONDS=$ENGINE_TIMEOUT" "PATH=/usr/local/bin:/usr/bin:/bin" \
+    "PYTHON_TIMEOUT_SECONDS=$ENGINE_TIMEOUT" "PATH=/usr/local/bin:/usr/bin:/bin" ${memory[@]+"${memory[@]}"} \
     HF_HUB_DISABLE_TELEMETRY=1 EASYOCR_GPU=false PADDLEOCR_VL_DEVICE=cpu GLM_OCR_DEVICE=cpu MINERU_DEVICE=cpu \
     CHANDRA_BACKEND=hf
 
@@ -400,38 +524,30 @@ UNIT
   systemctl restart nidverify.target
 }
 
-write_nginx_config() {
-  local cert="$1" key="$2" default="" name="_" auth="" v6_http="" v6_https=""
-  if [[ -n "$DOMAIN" ]]; then name="$DOMAIN"; else default=" default_server"; fi
-  if [[ -f /proc/net/if_inet6 ]]; then
-    v6_http="listen [::]:80$default;"
-    v6_https="listen [::]:443 ssl$default;"
-  fi
-  if [[ $ENABLE_AUTH != 0 ]]; then
-    auth="auth_basic \"NID Verify\";
-    auth_basic_user_file $HTPASSWD;"
-  fi
-
-  cat >/etc/nginx/sites-available/nidverify <<EOF
-# Written by scripts/install-vps.sh. Changes are overwritten on the next run.
-server {
-    listen 80$default;
-    $v6_http
-    server_name $name;
-    return 301 https://\$host\$request_uri;
-}
+# An nginx site to adapt and add to your own setup. Nothing in /etc/nginx is changed.
+write_nginx_example() {
+  step "Writing an example nginx site (not installed)"
+  cat >"$NGINX_EXAMPLE" <<EOF
+# NID Verify: an example nginx site, written by scripts/install-vps.sh. It is NOT installed or enabled; nothing
+# in /etc/nginx was changed. Adapt it (host name, certificate), then add it to your nginx setup, for example:
+#   sudo cp $NGINX_EXAMPLE /etc/nginx/sites-available/nidverify
+#   sudo ln -s /etc/nginx/sites-available/nidverify /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+#
+# The web app must be served at the root of its own host name (it is built for /). Use HTTPS: the browser allows
+# the camera (live check) only on HTTPS pages. The app has no login of its own; it handles ID cards, so restrict who
+# can reach it (auth_basic below, a VPN, or an allow list).
 
 server {
-    listen 443 ssl$default;
-    $v6_https
-    server_name $name;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name nid.example.com;                                  # your host name
 
-    ssl_certificate $cert;
-    ssl_certificate_key $key;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    server_tokens off;
+    ssl_certificate     /etc/letsencrypt/live/nid.example.com/fullchain.pem;   # your certificate
+    ssl_certificate_key /etc/letsencrypt/live/nid.example.com/privkey.pem;
 
-    $auth
+    # auth_basic "NID Verify";
+    # auth_basic_user_file /etc/nginx/nidverify.htpasswd;        # sudo htpasswd -c /etc/nginx/nidverify.htpasswd admin
 
     root $WEB_DIR;
     client_max_body_size 32m;
@@ -441,7 +557,7 @@ server {
     }
 
     location /api/ {
-        proxy_pass http://127.0.0.1:5198;
+        proxy_pass http://127.0.0.1:$API_PORT;
         # The API accepts only local host names.
         proxy_set_header Host localhost;
         proxy_set_header Authorization "";
@@ -455,66 +571,8 @@ server {
     }
 }
 EOF
-  ln -sfn /etc/nginx/sites-available/nidverify /etc/nginx/sites-enabled/nidverify
-  nginx -t
-  systemctl reload-or-restart nginx
-}
-
-configure_nginx() {
-  step "Configuring nginx with HTTPS"
-  GENERATED_PASSWORD=""
-  # Keep the login and the self-signed certificate made by an earlier version.
-  [[ -s $HTPASSWD || ! -s /etc/nginx/nidverify.htpasswd ]] || cp -p /etc/nginx/nidverify.htpasswd "$HTPASSWD"
-  if [[ ! -f $TLS_DIR/cert.pem && -f /etc/nidverify/tls/cert.pem && -f /etc/nidverify/tls/key.pem ]]; then
-    mkdir -p "$TLS_DIR"
-    cp -p /etc/nidverify/tls/cert.pem /etc/nidverify/tls/key.pem "$TLS_DIR/"
-  fi
-  if [[ $ENABLE_AUTH != 0 ]]; then
-    if [[ -z "$AUTH_PASSWORD" && ! -s $HTPASSWD ]]; then
-      AUTH_PASSWORD="$(openssl rand -hex 12)"
-      GENERATED_PASSWORD="$AUTH_PASSWORD"
-    fi
-    if [[ -n "$AUTH_PASSWORD" ]]; then
-      printf '%s' "$AUTH_PASSWORD" | htpasswd -icB "$HTPASSWD" "$AUTH_USER"
-      chown root:www-data "$HTPASSWD"
-      chmod 640 "$HTPASSWD"
-    fi
-  else
-    warn "ENABLE_AUTH=0: anyone who can reach this server can use the app."
-  fi
-
-  # Without a domain this site answers every request, so the welcome page has to go.
-  [[ -n "$DOMAIN" ]] || rm -f /etc/nginx/sites-enabled/default
-
-  local cert="$TLS_DIR/cert.pem" key="$TLS_DIR/key.pem"
-  local live="/etc/letsencrypt/live/$DOMAIN"
-  if [[ -n "$DOMAIN" && -f "$live/fullchain.pem" ]]; then
-    cert="$live/fullchain.pem"
-    key="$live/privkey.pem"
-  else
-    local host="${DOMAIN:-$(hostname -I | awk '{print $1}')}" san
-    if [[ "$host" =~ ^[0-9.]+$ || "$host" == *:* ]]; then san="IP:$host"; else san="DNS:$host"; fi
-    mkdir -p "$TLS_DIR"
-    chmod 700 "$TLS_DIR"
-    if [[ ! -f $cert || ! -f $key ]]; then
-      openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$host" \
-        -addext "subjectAltName=$san" -keyout "$key" -out "$cert" 2>/dev/null
-      chmod 600 "$key"
-    fi
-  fi
-  systemctl enable --quiet nginx
-  write_nginx_config "$cert" "$key"
-
-  if [[ -n "$LETSENCRYPT_EMAIL" ]]; then
-    step "Getting a Let's Encrypt certificate for $DOMAIN"
-    apt-get install -y -q certbot python3-certbot-nginx
-    if certbot certonly --nginx -d "$DOMAIN" -m "$LETSENCRYPT_EMAIL" --agree-tos --non-interactive \
-      --keep-until-expiring --deploy-hook "systemctl reload nginx"; then
-      write_nginx_config "$live/fullchain.pem" "$live/privkey.pem"
-    else
-      warn "No certificate was issued. Check that $DOMAIN points here and ports 80 and 443 are open, then run again."
-    fi
-  fi
+  chmod 644 "$NGINX_EXAMPLE"
+  echo "$NGINX_EXAMPLE"
 }
 
 check_health() {
@@ -533,22 +591,14 @@ check_health() {
 }
 
 summary() {
-  local address="${DOMAIN:-$(hostname -I | awk '{print $1}')}"
+  local private=""
+  if [[ $DOTNET_DIR == "$INSTALL_DIR"/* ]]; then private="$private, .NET"; fi
+  if [[ $NODE_BIN_DIR == "$INSTALL_DIR"/* ]]; then private="$private, Node.js"; fi
   step "Done"
-  echo "Open:      https://$address/"
-  if [[ -z "$DOMAIN" ]]; then
-    echo "           (use the server's public IP address if this one is private)"
-  fi
-  [[ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]] ||
-    echo "           The certificate is self-signed, so the browser shows a warning."
-  if [[ $ENABLE_AUTH != 0 ]]; then
-    if [[ -n "$GENERATED_PASSWORD" ]]; then
-      echo "Login:     $AUTH_USER / $GENERATED_PASSWORD   (shown only now; save it)"
-    else
-      echo "Login:     the user and password set earlier"
-    fi
-  fi
   cat <<EOF
+API:       http://127.0.0.1:$API_PORT/api  (only on this server; do not open port $API_PORT in the firewall)
+Web app:   $WEB_DIR  (static files)
+nginx:     not changed. To publish the app, adapt and add $NGINX_EXAMPLE
 
 Status:    systemctl status nidverify-api
 Logs:      journalctl -u nidverify-api -f        (the engines' logs appear here too)
@@ -556,18 +606,25 @@ Models:    $ROOT/backend/NidVerify.Api/.env, then: sudo systemctl restart nidver
 Install:   $ROOT/services/.env lists the installed OCR engines; after adding one, run this script again.
 Restart:   sudo systemctl restart nidverify.target
 Stop:      sudo systemctl stop nidverify.target
+Limits:    MemoryMax=$MEMORY_MAX, lower CPU and disk priority (change with MEMORY_MAX=..., then run this again)
 
-Installed:  $INSTALL_DIR (.NET, Node.js, uv, Python, caches, web app, certificate, login)
-            services/*/.venv and services/*/models (each engine's packages and models)
+Installed: $INSTALL_DIR (uv, Python, caches, web app$private)
+           services/*/.venv and services/*/models (each engine's packages and models)
 
-Allow ports 80 and 443 (and SSH) in the firewall. Do not open port $API_PORT.
 This is a research prototype: do not use it for real identity decisions.
 EOF
-  local place old=""
-  for place in $OLD_PLACES; do [[ -e $place ]] && old="$old $place"; done
-  [[ -z $old ]] || echo "
+  local place old="" nginx_left=0
+  for place in $OLD_PLACES; do
+    [[ -e $place || -L $place ]] || continue
+    old="$old $place"
+    if [[ $place == /etc/nginx/* ]]; then nginx_left=1; fi
+  done
+  if [[ -n $old ]]; then
+    echo "
 Left by an earlier version and no longer used (delete them to free space):
   sudo rm -rf$old"
+    if ((nginx_left)); then echo "  then: sudo nginx -t && sudo systemctl reload nginx"; fi
+  fi
 }
 
 main() {
@@ -578,8 +635,8 @@ main() {
   install_packages
   mkdir -p "$INSTALL_DIR"
   chmod 755 "$INSTALL_DIR"
-  install_toolchains
   prepare_account
+  install_toolchains
   # Before the long installs, so both .env files exist even if a later step fails.
   configure_api
   install_python
@@ -587,7 +644,7 @@ main() {
   build_dotnet
   build_frontend
   install_services
-  configure_nginx
+  write_nginx_example
   check_health
   summary
 }
