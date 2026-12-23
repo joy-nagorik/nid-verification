@@ -53,6 +53,7 @@ export const OCR_ENGINES: { id: OcrEngineId; name: string }[] = [
   { id: 'tesseract', name: 'Tesseract OCR' },
   { id: 'easyocr', name: 'EasyOCR' },
   { id: 'glm-ocr', name: 'GLM-OCR' },
+  { id: 'qwen3-vl', name: 'Qwen3-VL-2B' },
   { id: 'mineru', name: 'MinerU' },
   { id: 'chandra', name: 'Chandra OCR' },
 ]

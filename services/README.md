@@ -14,6 +14,7 @@ dependencies conflict (different torch and transformers versions), so each folde
 | [ocr-easyocr](ocr-easyocr/README.md) | OCR worker | EasyOCR |
 | [ocr-paddleocr-vl](ocr-paddleocr-vl/README.md) | OCR worker, vision-language model | transformers |
 | [ocr-glm](ocr-glm/README.md) | OCR worker, vision-language model | transformers |
+| [ocr-qwen3vl](ocr-qwen3vl/README.md) | OCR worker, vision-language model (Qwen3-VL-2B) | transformers |
 | [ocr-mineru](ocr-mineru/README.md) | OCR worker, document parser | MinerU |
 | [ocr-chandra](ocr-chandra/README.md) | OCR worker, vision-language model | chandra-ocr |
 | [face-engines](face-engines/README.md) | Face detection, comparison and liveness worker | FaceAiSharp's ONNX models, MediaPipe, YuNet, InsightFace, MiniFASNet |

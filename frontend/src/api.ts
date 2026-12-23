@@ -22,6 +22,7 @@ export type OcrEngineId =
   | 'easyocr'
   | 'paddleocr-vl'
   | 'glm-ocr'
+  | 'qwen3-vl'
   | 'mineru'
   | 'chandra'
 

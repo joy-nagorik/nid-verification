@@ -420,6 +420,7 @@ Environment=HF_HUB_DISABLE_TELEMETRY=1
 Environment=MINERU_DEVICE=cpu
 Environment=PADDLEOCR_VL_DEVICE=cpu
 Environment=GLM_OCR_DEVICE=cpu
+Environment=QWEN3VL_DEVICE=cpu
 Environment=EASYOCR_GPU=false
 Environment=CHANDRA_BACKEND=hf
 

@@ -110,6 +110,12 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             folder="ocr-glm",
             min_memory_gb=8,
         ),
+        # A general vision-language model: it reads the whole card, the column beside the portrait included, so
+        # one view is enough. Measured peak about 5 GB in bfloat16 on a CPU.
+        OcrEngine(
+            "qwen3-vl", "Qwen3-VL-2B", 1200, (PassPlan("card", "color", "bn,en", task="ocr"),), folder="ocr-qwen3vl",
+            min_memory_gb=6,
+        ),
         # MinerU finds the layout itself.
         OcrEngine("mineru", "MinerU", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-mineru", min_memory_gb=5),
         # One pass only: the model is large and slow.

@@ -1,7 +1,7 @@
 # NID Verify (R&D prototype)
 
 Upload or photograph the front of a Bangladesh National ID card, and optionally its back, read the text
-with several OCR engines side by side (Jonaki 3, Orus OCR, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, MinerU, Chandra),
+with several OCR engines side by side (Jonaki 3, Orus OCR, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, Qwen3-VL, MinerU, Chandra),
 cut out its photo
 and signature, and compare the photo with a selfie. Face detection, matching and liveness run with several libraries,
 with their results side by side. Which models run is set in the API's `.env`, not in the web app.
@@ -17,7 +17,7 @@ frontend (React + Vite, :5180)            sends images and answers, shows the re
         └─ runs:  python -m nidverify <ocr|face|liveness|health>   in services/nidverify (PYTHON_PACKAGE_DIR)
              model selection, face location, image quality, OCR, field parsing, best results, verification
              └─ starts, one process per engine per request, each in its own environment:
-                  services/ocr-jonaki, ocr-orus, ocr-easyocr, ocr-paddleocr-vl, ocr-glm, ocr-mineru, ocr-chandra
+                  services/ocr-jonaki, ocr-orus, ocr-easyocr, ocr-paddleocr-vl, ocr-glm, ocr-qwen3vl, ocr-mineru, ocr-chandra
                                             (OCR workers)
                   services/face-engines     (FaceAiSharp's ONNX models, MediaPipe, YuNet, InsightFace, MiniFASNet)
                   services/image-quality    (quality check and upscaling before OCR)
@@ -45,7 +45,7 @@ Each is made from its `.env.example` on the first run of any of those scripts. T
 OCR_ENGINES=jonaki,orus
 ```
 
-OCR engines to install: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `mineru`, `chandra`.
+OCR engines to install: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl`, `mineru`, `chandra`.
 The default, `jonaki,orus`, needs about 2 GB of memory per engine, so it runs on a small server. The package, the face
 models and the image-quality models are always installed. After adding an engine, run the install script again, then
 add it to the API's `.env` too. An install script run as `OCR_ENGINES=tesseract,mineru scripts/install-local.sh`
@@ -60,7 +60,7 @@ the API reports that engine as not installed and skips it.
 | `PYTHON_EXECUTABLE` | The Python to run: relative to the package folder (`.venv/bin/python`), a full path, or a command |
 | `PYTHON_TIMEOUT_SECONDS` | A command that takes longer is stopped (default 900) |
 | `PYTHON_MAX_CONCURRENT` | Model commands that may run at once (default 1); the others wait |
-| `OCR_ENGINES` | OCR engines, run in this order: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `mineru`, `chandra` |
+| `OCR_ENGINES` | OCR engines, run in this order: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl`, `mineru`, `chandra` |
 | `IMAGE_UPSCALER` | `fsrcnn`, `edsr`, `lanczos` or `off` |
 | `FACE_DETECTORS` | `faceaisharp`, `mediapipe`, `yunet` (empty for none) |
 | `FACE_MATCHERS` | `faceaisharp`, `insightface` (empty for none) |
@@ -210,7 +210,7 @@ and `PYTHON_EXECUTABLE`), 504 when it runs past `PYTHON_TIMEOUT_SECONDS`.
 ```bash
 dotnet test backend/NidVerify.slnx                  # the API: .env, the Python command
 cd services/nidverify && uv run pytest              # parsing, crops, best results, the commands
-for d in ocr-jonaki ocr-orus ocr-easyocr ocr-paddleocr-vl ocr-glm ocr-mineru ocr-chandra face-engines image-quality; do
+for d in ocr-jonaki ocr-orus ocr-easyocr ocr-paddleocr-vl ocr-glm ocr-qwen3vl ocr-mineru ocr-chandra face-engines image-quality; do
   (cd services/$d && uv run pytest -q)
 done
 cd frontend && npm run build && npm run lint

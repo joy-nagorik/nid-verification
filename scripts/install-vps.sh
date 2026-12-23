@@ -31,7 +31,7 @@
 #
 # Settings (environment variables, put after sudo):
 #   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract jonaki orus easyocr paddleocr-vl
-#                      glm-ocr mineru chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
+#                      glm-ocr qwen3-vl mineru chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
 #                      image-quality models are always installed. The API's .env chooses what each request runs.
@@ -101,6 +101,7 @@ PYTHON_FOLDERS=(
   easyocr:ocr-easyocr
   paddleocr-vl:ocr-paddleocr-vl
   glm-ocr:ocr-glm
+  qwen3-vl:ocr-qwen3vl
   mineru:ocr-mineru
   chandra:ocr-chandra
   face-engines:face-engines
@@ -216,6 +217,7 @@ preflight() {
   skipped easyocr || disk=$((disk + 3))
   skipped paddleocr-vl || disk=$((disk + 4))
   skipped glm-ocr || disk=$((disk + 5))
+  skipped qwen3-vl || disk=$((disk + 6))
   skipped mineru || disk=$((disk + 5))
   skipped chandra || disk=$((disk + 13))
   disk_gb=$(($(df -Pk "$ROOT" | awk 'NR==2 {print $4}') / 1024 / 1024))
@@ -231,6 +233,7 @@ preflight() {
       easyocr) ((need < 14)) && need=14 ;;
       paddleocr-vl) ((need < 7)) && need=7 ;;
       glm-ocr) ((need < 8)) && need=8 ;;
+      qwen3-vl) ((need < 6)) && need=6 ;;
       mineru) ((need < 5)) && need=5 ;;
       chandra) ((need < 24)) && need=24 ;;
     esac
@@ -651,7 +654,7 @@ install_services() {
     "$DOTNET_DIR/dotnet $ROOT/backend/NidVerify.Api/bin/Release/net10.0/NidVerify.Api.dll --urls http://127.0.0.1:$API_PORT" \
     "HOME=$APP_HOME" "DOTNET_ROOT=$DOTNET_DIR" DOTNET_CLI_TELEMETRY_OPTOUT=1 ASPNETCORE_ENVIRONMENT=Production \
     "PYTHON_TIMEOUT_SECONDS=$ENGINE_TIMEOUT" "PATH=/usr/local/bin:/usr/bin:/bin" ${memory[@]+"${memory[@]}"} \
-    HF_HUB_DISABLE_TELEMETRY=1 EASYOCR_GPU=false PADDLEOCR_VL_DEVICE=cpu GLM_OCR_DEVICE=cpu MINERU_DEVICE=cpu \
+    HF_HUB_DISABLE_TELEMETRY=1 EASYOCR_GPU=false PADDLEOCR_VL_DEVICE=cpu GLM_OCR_DEVICE=cpu QWEN3VL_DEVICE=cpu MINERU_DEVICE=cpu \
     CHANDRA_BACKEND=hf
 
   cat >"$UNIT_DIR/nidverify.target" <<UNIT

@@ -195,7 +195,7 @@ export function Metrics({ columns, expected, best, faceRuns, onOpen }: Props) {
         <p className="muted">
           Memory is the peak sampled during the request, for each engine’s whole service (loaded models included);
           Tesseract’s parallel processes are added up. Confidence scales differ between engines, so compare accuracy.
-          PaddleOCR-VL, GLM-OCR, MinerU and Chandra use generative models, which can write plausible text that is not
+          PaddleOCR-VL, GLM-OCR, Qwen3-VL, MinerU and Chandra use generative models, which can write plausible text that is not
           on the card; where one reports confidence, it is token probability. Processing time excludes loading a model;
           the total includes it.
         </p>
