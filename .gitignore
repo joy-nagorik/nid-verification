@@ -22,7 +22,8 @@ samples/
 nid-samples/
 
 # Python
-.venv/
+# Also a link to an environment kept elsewhere, which git sees as a file.
+.venv
 
 # Tools and caches of earlier versions of scripts/install-vps.sh
 .vps/
