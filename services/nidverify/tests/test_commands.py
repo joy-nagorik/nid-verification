@@ -290,7 +290,8 @@ def test_qwen_reads_the_card_without_upscaling(monkeypatch, capsys):
     assert qwen["quality"]["front"]["scale"] == 1
     assert qwen["quality"]["front"]["after"] is None
     assert "not enlarged" in qwen["quality"]["front"]["reason"]
-    assert any("800 px wide" in w for w in qwen["warnings"])
+    # Qwen reads an 800 px card well: it is only warned about below ocr_pipeline.SMALL_FOR_MODEL (300 px).
+    assert not any("px wide" in w for w in qwen["warnings"])
     assert not any("800 px wide" in w for w in paddle["warnings"])
 
 

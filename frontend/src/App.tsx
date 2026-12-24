@@ -3,6 +3,7 @@ import type { Expected } from './accuracy'
 import { DocumentsPage } from './components/DocumentsPage'
 import { FacePicker } from './components/FacePicker'
 import { FaceResults } from './components/FaceResults'
+import { ImageCheckNote } from './components/ImageCheckNote'
 import { ImageInput } from './components/ImageInput'
 import { LiveCheck } from './components/LiveCheck'
 import { NidResult } from './components/NidResult'
@@ -13,6 +14,7 @@ import { FACE_ENGINES, LIVENESS_CHECKERS, OCR_ENGINES, type OcrColumn } from './
 import { useDocument } from './useDocument'
 import { useFaceChecks } from './useFaceChecks'
 import { healthProblems, useHealth } from './useHealth'
+import { useImageCheck } from './useImageCheck'
 import { useOcr } from './useOcr'
 import { useOcrEngines } from './useOcrEngines'
 import { useRoute, type Route } from './useRoute'
@@ -36,6 +38,9 @@ export default function App() {
   const ocr = useOcr()
   const faces = useFaceChecks(nid, selfie, models)
   const [liveCheck, setLiveCheck] = useState(false)
+  const frontCheck = useImageCheck(nid)
+  const backCheck = useImageCheck(nidBack)
+  const frontUnusable = (frontCheck?.unusable.length ?? 0) > 0
   const { route, navigate, href } = useRoute()
   // The other KYC documents, on their own page. Kept here, so their pages and results survive switching pages.
   const etin = useDocument('etin')
@@ -161,6 +166,7 @@ export default function App() {
                 pdf
                 onSecondPage={setNidBack}
               />
+              {nid && <ImageCheckNote check={frontCheck} side="front" />}
               <h4 className="next-side">Back (optional)</h4>
               <ImageInput
                 label="Upload NID back"
@@ -170,12 +176,13 @@ export default function App() {
                 onChange={changeNidBack}
                 pdf
               />
+              {nidBack && <ImageCheckNote check={backCheck} side="back" />}
               {nidBack && !nid && <p className="muted">Add the front image to extract data.</p>}
               <div className="row">
                 <span className="action">
                   <button
                     type="button"
-                    disabled={!nid || extracting || ocrEngines.selected.length === 0}
+                    disabled={!nid || frontUnusable || extracting || ocrEngines.selected.length === 0}
                     onClick={() => nid && void extract(nid)}
                   >
                     {extracting ? 'Reading card…' : 'Extract data'}

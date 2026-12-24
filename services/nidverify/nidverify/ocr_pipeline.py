@@ -198,6 +198,11 @@ class Improved:
     warnings: list[str]
 
 
+# Narrower than this, a card read without enlarging gets a warning. On the sample cards Qwen3-VL-4B read cards 337 to
+# 402 px wide right but for a letter here and there, and made real mistakes only below 300 px.
+SMALL_FOR_MODEL = 300
+
+
 def as_is(check: Improved | None, side: str, engine_name: str) -> Improved | None:
     """The quality check without its enlarged image, for an engine that does not take upscaled cards."""
     if check is None or check.larger is None or check.quality is None:
@@ -210,8 +215,13 @@ def as_is(check: Improved | None, side: str, engine_name: str) -> Improved | Non
         model=None,
         reason=f"{before.width} px wide; not enlarged, because {engine_name} reads the image as it is.",
     )
-    # The width warning was left out because the enlargement reported the size; without it, it applies again.
-    small = [f"{side[0].upper()}{side[1:]}: {issue}" for issue in before.issues if " px wide" in issue]
+    # The width warning was left out because the enlargement reported the size. Such an engine (a vision-language
+    # model) reads small cards well, so it only applies below SMALL_FOR_MODEL.
+    small = (
+        [f"{side[0].upper()}{side[1:]}: The image is only {before.width} px wide, so small letters may be misread."]
+        if before.width < SMALL_FOR_MODEL
+        else []
+    )
     return Improved(quality, None, check.warnings + small)
 
 
