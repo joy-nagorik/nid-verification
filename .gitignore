@@ -30,3 +30,5 @@ nid-samples/
 # The .NET SDK and uv installed by scripts/install-local.sh or dev.sh when none was found
 .tools/
 __pycache__/
+# Personal documents, kept out of the repository
+/Other-documents/
