@@ -3,7 +3,8 @@ fields a person should compare with the card.
 
 Nothing here invents text. A value is only replaced by another reading of the same card, by the fixed spelling of
 a label printed on every card, or by the visarga of a title that cannot be anything else. Everything else is a
-mark (NidField.needs_review) with its reason, shown as "check" beside the value.
+mark (NidField.needs_review) with its reason, shown as "check" beside the value: also an address whose district,
+upazila and postcode do not fit together in the list of places (places.py).
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import re
 from collections import Counter
 from dataclasses import replace
 
-from . import bangla_text, name_check, nid_parser
+from . import bangla_text, name_check, nid_parser, places
 from .models import NidField, OcrPass
 
 BANGLA_NAMES = (nid_parser.NAME_BN, nid_parser.FATHER, nid_parser.MOTHER, nid_parser.SPOUSE)
@@ -197,6 +198,7 @@ def _review_address(address: NidField, review_below: float | None) -> tuple[NidF
         reasons.append(f"low confidence ({address.confidence:.0f}%)")
     if not re.search("[০-৯0-9]{4}", value):
         reasons.append("no postcode was read")
+    reasons.extend(places.check(value))
     return replace(address, value=value), reasons
 
 

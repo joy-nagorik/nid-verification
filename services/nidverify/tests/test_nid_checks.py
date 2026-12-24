@@ -114,7 +114,7 @@ def test_a_label_followed_by_a_comma_is_still_a_label():
 
 
 def test_a_right_address_and_its_place_names_are_left_alone():
-    right = "বাসা/হোল্ডিং: ১২/ক, গ্রাম/রাস্তা: ডাকঘর পাড়া, ডাকঘর: পরীক্ষাপুর - ১২০৭, উদাহরণগঞ্জ, ঢাকা"
+    right = "বাসা/হোল্ডিং: ১২/ক, গ্রাম/রাস্তা: ডাকঘর পাড়া, ডাকঘর: পরীক্ষাপুর - ১৩৫০, ধামরাই, ঢাকা"
 
     assert address(right).value == right
     assert not address(right).needs_review
@@ -127,7 +127,42 @@ def test_an_address_that_repeats_itself_is_dropped():
 
 
 def test_an_address_without_a_postcode_is_marked():
-    assert address("গ্রাম/রাস্তা: নমুনানগর, উদাহরণগঞ্জ, ঢাকা").review_reason == "no postcode was read"
+    assert address("গ্রাম/রাস্তা: নমুনানগর, ধামরাই, ঢাকা").review_reason == "no postcode was read"
+
+
+# Real districts, upazilas and postcodes (bangladesh-geocode), with invented villages and post offices.
+PLACED = "গ্রাম/রাস্তা: নমুনাপাড়া, ডাকঘর: পরীক্ষাপুর - {code}, {upazila}, {district}"
+
+
+def placed(code="১৩৫০", upazila="ধামরাই", district="ঢাকা"):
+    return address(PLACED.format(code=code, upazila=upazila, district=district))
+
+
+def test_an_address_whose_places_fit_together_is_not_marked():
+    assert not placed().needs_review
+    # Spelled differently from the list, as cards often are, and left as read.
+    assert not placed(upazila="ধামরায়").needs_review
+    assert placed(district="গাজিপুর", upazila="কালিয়াকৈর", code="১৭৫০").value.endswith("কালিয়াকৈর, গাজিপুর")
+    assert not placed(district="গাজিপুর", upazila="কালিয়াকৈর", code="১৭৫০").needs_review
+    city = "বাসা/হোল্ডিং: ১২, গ্রাম/রাস্তা: রোড নং-২, ডাকঘর: পরীক্ষাপুর - ১২০৯, ধানমন্ডি, ঢাকা দক্ষিণ সিটি কর্পোরেশন, ঢাকা"
+    assert not address(city).needs_review
+
+
+def test_a_district_or_upazila_that_does_not_fit_is_marked_and_kept():
+    assert placed(district="নমুনাপুর").review_reason == "নমুনাপুর is not a district in the list of places"
+    assert placed(upazila="কালিয়াকৈর").review_reason == "কালিয়াকৈর is not an upazila of ঢাকা district"
+    assert placed(upazila="উদাহরণগঞ্জ").review_reason == "উদাহরণগঞ্জ is not an upazila in the list of places"
+    assert placed(upazila="উদাহরণগঞ্জ").value.endswith("উদাহরণগঞ্জ, ঢাকা")
+
+
+def test_a_postcode_that_does_not_fit_is_marked_with_the_one_a_digit_away():
+    # Another district's (Kaliakair, Gazipur); Dhamrai's 1350 is a digit away.
+    assert placed(code="১৭৫০").review_reason == "the postcode ১৭৫০ is not in ঢাকা district; it may be ১৩৫০"
+    # Savar's, in the same district.
+    assert placed(code="১৩৪০").review_reason == "the postcode ১৩৪০ is not in ধামরাই upazila; it may be ১৩৫০"
+    # Not a postcode; 1350 and 1351 are both a digit away, so neither is suggested.
+    assert placed(code="১৩৫২").review_reason == "the postcode ১৩৫২ is not in the list of places"
+    assert placed(code="১৩৪০").value == PLACED.format(code="১৩৪০", upazila="ধামরাই", district="ঢাকা")
 
 
 def test_invisible_characters_and_a_late_nukta_are_cleaned():
