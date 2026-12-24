@@ -273,36 +273,35 @@ class EnlargingWorkers(FakeWorkers):
                             for i in request["images"]]}
 
 
-def test_qwen_reads_the_card_without_upscaling(monkeypatch, capsys):
+def test_qwen_reads_the_enlarged_card_when_the_card_is_small(monkeypatch, capsys):
     worker = EnlargingWorkers()
     monkeypatch.setattr(workers, "call", worker)
     monkeypatch.setattr(ocr_pipeline, "ocr_skip_reason", lambda engine: None)
 
-    code, answer = run(monkeypatch, capsys, ["ocr", "--engines=paddleocr-vl,qwen3-vl-4b"], {"front": card_b64(800, 506)})
+    code, answer = run(monkeypatch, capsys, ["ocr", "--engines=qwen3-vl-4b"], {"front": card_b64(800, 506)})
 
     assert code == 0
-    sent = {folder: request for folder, request in worker.requests if request.get("command") == "ocr"}
-    colour = lambda request: Image.open(io.BytesIO(base64.b64decode(request["images"][0]["data"]))).getpixel((600, 5))  # noqa: E731
-    assert colour(sent["ocr-paddleocr-vl"]) == (255, 0, 0)  # the enlarged card
-    assert colour(sent["ocr-qwen3vl"]) != (255, 0, 0)  # the card as it was, only resized
-    paddle, qwen = (e["result"] for e in answer["engines"])
-    assert paddle["quality"]["front"]["scale"] == 2
-    assert qwen["quality"]["front"]["scale"] == 1
-    assert qwen["quality"]["front"]["after"] is None
-    assert "not enlarged" in qwen["quality"]["front"]["reason"]
-    # Qwen reads an 800 px card well: it is only warned about below ocr_pipeline.SMALL_FOR_MODEL (300 px).
-    assert not any("px wide" in w for w in qwen["warnings"])
-    assert not any("800 px wide" in w for w in paddle["warnings"])
+    enhance = next(request for _, request in worker.requests if request.get("command") == "enhance")
+    assert enhance["images"][0]["model"] == "fsrcnn"
+    sent = next(request for folder, request in worker.requests if folder == "ocr-qwen3vl" and request.get("command") == "ocr")
+    colour = Image.open(io.BytesIO(base64.b64decode(sent["images"][0]["data"]))).getpixel((600, 5))
+    assert colour == (255, 0, 0)  # the enlarged card
+    qwen = answer["engines"][0]["result"]
+    assert qwen["quality"]["front"]["scale"] == 2
 
 
-def test_only_the_qwen_engines_skip_upscaling():
-    assert {e.id for e in config.OCR_ENGINES.values() if not e.upscale} == {"qwen3-vl", "qwen3-vl-4b", "qwen3-vl-4b-mlx"}
+def test_every_engine_takes_the_enlarged_card():
+    assert all(e.upscale for e in config.OCR_ENGINES.values())
 
 
 def test_the_quality_check_only_runs_the_upscaler_for_an_engine_that_reads_its_image():
     from nidverify import config, ocr_pipeline
 
-    qwen, tesseract = config.OCR_ENGINES["qwen3-vl-4b"], config.OCR_ENGINES["tesseract"]
-    assert ocr_pipeline.upscaler_for([qwen], "edsr") == "lanczos"
-    assert ocr_pipeline.upscaler_for([qwen, tesseract], "edsr") == "edsr"
-    assert ocr_pipeline.upscaler_for([qwen], "off") == "off"
+    import dataclasses
+
+    qwen = config.OCR_ENGINES["qwen3-vl-4b"]
+    as_is = dataclasses.replace(qwen, upscale=False)
+    assert ocr_pipeline.upscaler_for([qwen], "edsr") == "edsr"
+    assert ocr_pipeline.upscaler_for([as_is], "edsr") == "lanczos"
+    assert ocr_pipeline.upscaler_for([as_is, qwen], "edsr") == "edsr"
+    assert ocr_pipeline.upscaler_for([as_is], "off") == "off"

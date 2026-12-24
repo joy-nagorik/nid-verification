@@ -161,8 +161,9 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             folder="ocr-qwen3vl",
             min_memory_gb=6,
             worker_env=(("QWEN3VL_MODEL", "Qwen/Qwen3-VL-2B-Instruct"),),
-            # The model reads the picture at its own resolution; an upscaled card only gives it more to read.
-            upscale=False,
+            # A card narrower than the quality check's minimum is enlarged (IMAGE_UPSCALER) before it is read, as
+            # for the other engines. Measured with FSRCNN on six small cards, the 4B model read 5 fields wrong on
+            # one card instead of 3; set IMAGE_UPSCALER=lanczos or off to compare.
             back=(PassPlan("address", "color", "bn,en", task="nid-back"),),
             pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
             review_below=95,
@@ -185,7 +186,6 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             folder="ocr-qwen3vl",
             min_memory_gb=11,
             worker_env=(("QWEN3VL_MODEL", "Qwen/Qwen3-VL-4B-Instruct"),),
-            upscale=False,
             back=(PassPlan("address", "color", "bn,en", task="nid-back"),),
             pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
             # Measured on those cards: every Bangla reading under 95 was wrong.
@@ -206,7 +206,6 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             folder="ocr-qwen3vl",
             min_memory_gb=8,
             worker_env=(("QWEN3VL_MODEL", "mlx-community/Qwen3-VL-4B-Instruct-8bit"),),
-            upscale=False,
             back=(PassPlan("address", "color", "bn,en", task="nid-back"),),
             pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
             review_below=95,

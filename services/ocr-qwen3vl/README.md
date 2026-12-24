@@ -83,9 +83,10 @@ anything if the model is not downloaded.
 
 Like the other vision-language models, it can write plausible text that is not on the image.
 
-The NID orchestrator does not enlarge small cards for this worker (`upscale=False` in
-`services/nidverify/nidverify/config.py`), whatever `IMAGE_UPSCALER` says: the model reads the picture at its own
-resolution, so an upscaled card only gives it more to read. The card is only resized to 1200 px wide. For the 4B
+As for the other engines, the NID orchestrator enlarges a card narrower than 1000 px with `IMAGE_UPSCALER` (fsrcnn by
+default) before this worker reads it at 1200 px wide. Measured with FSRCNN on six small cards, the 4B model read 5
+fields wrong on one card instead of 3 without it; set `IMAGE_UPSCALER=lanczos` (plain resizing) or `off` to
+compare. For the 4B
 model the orchestrator also sends the column of fields beside the portrait, cut from the card at its full size and
 enlarged (the `fields` variant): the letters are larger there, and on 19 test cards that view had 42 of 50 Bangla
 names right against 35 for the whole card.
