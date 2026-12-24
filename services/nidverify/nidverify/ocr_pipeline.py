@@ -221,6 +221,17 @@ def quality_of(data: dict[str, Any]) -> ImageQuality:
     )
 
 
+def upscaler_for(engines: list[OcrEngine], upscaler: str) -> str:
+    """
+    The upscaler the quality check runs. When no engine takes the enlarged card, plain resizing (lanczos) is
+    enough: the check still reports blur, light and size, without running a model for an image nobody reads.
+    Measured with Qwen3-VL-4B on six small cards: FSRCNN made its readings worse, and EDSR took 29 s.
+    """
+    if upscaler == "off" or any(e.upscale for e in engines):
+        return upscaler
+    return "lanczos"
+
+
 def improve(sides: Sides, widths: set[int], upscaler: str) -> dict[tuple[str, int], Improved]:
     """Checks each side at each width an engine reads at, in one worker call. Keyed by (side, width)."""
     if upscaler == "off" or not widths:
@@ -492,7 +503,7 @@ def run(
     if runnable:
         prepare_started = time.perf_counter()
         sides = arrange(card, back)
-        improved = improve(sides, {e.card_width for e in runnable}, upscaler)
+        improved = improve(sides, {e.card_width for e in runnable}, upscaler_for(runnable, upscaler))
         shared_ms = elapsed_ms(prepare_started)
 
     runs: list[ModelRun[NidExtractionResponse]] = []

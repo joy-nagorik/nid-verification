@@ -296,3 +296,12 @@ def test_qwen_reads_the_card_without_upscaling(monkeypatch, capsys):
 
 def test_only_the_qwen_engines_skip_upscaling():
     assert {e.id for e in config.OCR_ENGINES.values() if not e.upscale} == {"qwen3-vl", "qwen3-vl-4b"}
+
+
+def test_the_quality_check_only_runs_the_upscaler_for_an_engine_that_reads_its_image():
+    from nidverify import config, ocr_pipeline
+
+    qwen, tesseract = config.OCR_ENGINES["qwen3-vl-4b"], config.OCR_ENGINES["tesseract"]
+    assert ocr_pipeline.upscaler_for([qwen], "edsr") == "lanczos"
+    assert ocr_pipeline.upscaler_for([qwen, tesseract], "edsr") == "edsr"
+    assert ocr_pipeline.upscaler_for([qwen], "off") == "off"
