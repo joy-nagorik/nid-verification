@@ -97,7 +97,11 @@ export function NidResult({ result }: { result: NidExtraction }) {
                     <th scope="row">{f.label}</th>
                     <td>
                       {f.value ?? <span className="muted">not found</span>}
-                      {f.value && !f.valid && <span className="tag">check</span>}
+                      {f.value && (!f.valid || f.needsReview) && (
+                        <span className="tag" title={f.reviewReason ?? undefined}>
+                          check
+                        </span>
+                      )}
                     </td>
                     <td>{f.value && f.confidence !== null ? `${Math.round(f.confidence)}%` : '–'}</td>
                   </tr>

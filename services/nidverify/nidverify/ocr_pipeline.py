@@ -20,7 +20,17 @@ from typing import Any
 
 from PIL import Image
 
-from . import best_picker, card_splitter, imaging, nid_parser, portrait, tesseract, verification, workers
+from . import (
+    best_picker,
+    card_splitter,
+    imaging,
+    nid_checks,
+    nid_parser,
+    portrait,
+    tesseract,
+    verification,
+    workers,
+)
 from .config import (
     CARD_FACE_DETECTOR,
     FACE_FOLDER,
@@ -351,9 +361,17 @@ def extract(
     # The passes: the front's, then the back's (Bangla only)
     scale = engine.card_width / card.width
     height = ocr_height(card, engine)
-    plans: list[PassPlan] = [p for p in engine.passes if p.variant != "beside-photo" or text_box is not None]
+    # The passes that read the column beside the portrait need the portrait to be found.
+    plans: list[PassPlan] = [
+        p for p in engine.passes if p.variant not in ("beside-photo", "fields") or text_box is not None
+    ]
     region = imaging.scale_rect(text_box, scale, engine.card_width, height) if text_box is not None else None
-    front_images = {v: imaging.preprocess(card, engine.card_width, height, v, region) for v in {p.variant for p in plans}}
+    front_images = {
+        v: imaging.field_column(card, text_box)
+        if v == "fields" and text_box is not None
+        else imaging.preprocess(card, engine.card_width, height, v, region)
+        for v in {p.variant for p in plans}
+    }
     items = [item(f"front-{i}", p, front_images[p.variant]) for i, p in enumerate(plans)]
 
     back_plans = list(engine.back_passes) if back is not None else []
@@ -403,6 +421,10 @@ def extract(
 
     back_passes = [OcrPass(p.name, lines_of(r)) for p, r in zip(back_plans, back_results, strict=False)]
     address = nid_parser.parse_address(back_passes)
+    front_fields, address, to_check = nid_checks.review(
+        passes, front_fields, address, engine.review_below, engine.first_pass_best
+    )
+    warnings.extend(to_check)
     if back_passes and address.value is None:
         warnings.append("No address could be read from the back. Check that it is upright and sharp.")
 

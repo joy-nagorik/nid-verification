@@ -47,9 +47,18 @@ Keys are camelCase. Images are base64 (any format Pillow reads), without a `data
    "memory": {"processPeakMb": 3100.5, "workersPeakMb": null, "gpuPeakMb": null}}
 ```
 
-The model is loaded once (`loadMs`), then every image is read in order (`elapsedMs` each). `memory` is the
-peak for the whole run. `task` is `ocr` (default, also when null), `table` or `formula`; each is a plain
-instruction to the model (`PROMPTS` in `app/engine.py`). `languages` and `psm` are accepted and ignored; the model
+The model is loaded once (`loadMs`), then every image is read (`elapsedMs` each); the answers are in the order
+of the request. `memory` is the peak for the whole run. `task` is `ocr` (default, also when null), `table`,
+`formula`, `nid-front` or `nid-back`; each is a plain instruction to the model (`PROMPTS` in `app/engine.py`).
+
+The two NID tasks ask only for the fields of a Bangladesh national ID card, as `Label: value` lines with the
+card's own labels (`নাম:`, `Name:`, `পিতা:`, `মাতা:`, `Date of Birth:`, `ID NO:`; `ঠিকানা:` for the back), which
+is what the NID parser reads. That is about 110 tokens instead of the 500 of a whole card, and writing tokens is
+where the time goes (about 87 ms each for the 4B model on an Apple M4). Their answers are limited to 256 tokens,
+and their images are generated together, up to `QWEN3VL_BATCH` (default 4) at a time: a step costs about the same
+for several rows as for one, so a batch takes as long as its longest answer. An image of a batch reports an equal
+share of the batch's time as its `elapsedMs`. A picture larger than about 1600 × 1024 px is made smaller for these
+tasks. `languages` and `psm` are accepted and ignored; the model
 reads the script by itself. There are no positions (all 0), and `confidence` is the mean token probability of the
 line. A warning is added when the output was cut off at the token limit. It fails (exit 1) without loading
 anything if the model is not downloaded.
@@ -58,7 +67,10 @@ Like the other vision-language models, it can write plausible text that is not o
 
 The NID orchestrator does not enlarge small cards for this worker (`upscale=False` in
 `services/nidverify/nidverify/config.py`), whatever `IMAGE_UPSCALER` says: the model reads the picture at its own
-resolution, so an upscaled card only gives it more to read. The card is only resized to 1200 px wide.
+resolution, so an upscaled card only gives it more to read. The card is only resized to 1200 px wide. For the 4B
+model the orchestrator also sends the column of fields beside the portrait, cut from the card at its full size and
+enlarged (the `fields` variant): the letters are larger there, and on 19 test cards that view had 42 of 50 Bangla
+names right against 35 for the whole card.
 
 Exit codes: `0` success; `2` bad input (bad JSON, unknown command, bad base64, not an image, over 15 MB or
 50 megapixels, unknown task), with `{"error": "..."}` on stdout, checked before the model is loaded; `1` any other
@@ -74,4 +86,5 @@ failure, also with `{"error": "..."}`.
 | `QWEN3VL_REVISION` | the pinned commit of the chosen model (`REVISIONS` in `app/cli.py`); needed for any other model |
 | `QWEN3VL_MODEL_DIR` | `models/` in this folder |
 | `QWEN3VL_MAX_TOKENS` | `1024` |
+| `QWEN3VL_BATCH` | `4`: the images of the NID tasks generated together; `1` reads them one at a time |
 | `MAX_UPLOAD_MB` / `MAX_MEGAPIXELS` | `15` / `50` |

@@ -7,6 +7,10 @@ export type NidField = {
   /** Null if the engine does not report one. */
   confidence: number | null
   valid: boolean
+  /** A person should compare the value with the card: the readings differed or a check failed. */
+  needsReview?: boolean
+  /** Why, in a few words. */
+  reviewReason?: string | null
 }
 
 export type TextLine = { text: string; confidence: number | null; box: NormalizedBox }

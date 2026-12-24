@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from app import cli
-from app.engine import Reading
+from app.engine import PROMPTS, SHORT_TASKS, OcrEngine, Reading
 from app.lines import TextLine, build_lines, line_confidences
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
@@ -34,9 +34,9 @@ class FakeEngine:
     def load(self):
         self.calls.append("load")
 
-    def read(self, image, task):
-        self.calls.append(f"read {image.width} {task}")
-        return Reading([TextLine("SAMPLE", 90.0)], truncated=task == "table")
+    def read_many(self, items, batch_size=4):
+        self.calls.append(f"read {' '.join(f'{image.width} {task}' for image, task in items)} in batches of {batch_size}")
+        return [Reading([TextLine("SAMPLE", 90.0)], truncated=task == "table", seconds=0.25) for _, task in items]
 
 
 @pytest.fixture
@@ -116,7 +116,7 @@ def test_ocr_loads_once_and_reads_every_image_in_order(engine):
         }
     )
 
-    assert engine.calls == ["load", "read 40 ocr", "read 60 table"]
+    assert engine.calls == ["load", "read 40 ocr 60 table in batches of 4"]
     assert body["engine"]["name"] == "Qwen3-VL"
     assert body["loadMs"] >= 0
     first, second = body["results"]
@@ -125,13 +125,42 @@ def test_ocr_loads_once_and_reads_every_image_in_order(engine):
         "width": 40,
         "height": 20,
         "lines": [{"text": "SAMPLE", "confidence": 90.0, "left": 0, "top": 0, "width": 0, "height": 0}],
-        "elapsedMs": first["elapsedMs"],
+        "elapsedMs": 250,
         "warnings": [],
     }
     assert (second["id"], second["width"], second["height"]) == ("table", 60, 30)
     assert second["warnings"] == [cli.TRUNCATED]
     assert body["memory"]["processPeakMb"] > 0
     assert set(body["memory"]) == {"processPeakMb", "workersPeakMb", "gpuPeakMb"}
+
+
+def test_the_nid_tasks_ask_for_the_labels_the_nid_parser_reads():
+    for label in ("নাম:", "Name:", "পিতা:", "মাতা:", "Date of Birth:", "ID NO:"):
+        assert label in PROMPTS["nid-front"]
+    assert "ঠিকানা:" in PROMPTS["nid-back"]
+    assert set(SHORT_TASKS) == {"nid-front", "nid-back"}
+
+
+def test_nid_images_are_generated_together_and_the_others_one_at_a_time(monkeypatch):
+    ocr = OcrEngine("org/model", "rev", SERVICE_DIR / "models", "cpu", max_new_tokens=1024)
+    batches = []
+
+    def generate(images, tasks):
+        batches.append(tasks)
+        return [Reading([TextLine(f"{task} {image.width}", 90.0)], False, 1.0) for image, task in zip(images, tasks)]
+
+    monkeypatch.setattr(ocr, "_load", lambda: None)
+    monkeypatch.setattr(ocr, "_generate", generate)
+    items = [
+        (Image.new("RGB", (width, 10)), task)
+        for width, task in [(1, "nid-front"), (2, "ocr"), (3, "nid-back"), (4, "nid-front"), (5, "table")]
+    ]
+
+    readings = ocr.read_many(items, batch_size=2)
+
+    # The answers keep the order of the request, whatever was batched.
+    assert [r.lines[0].text for r in readings] == ["nid-front 1", "ocr 2", "nid-back 3", "nid-front 4", "table 5"]
+    assert batches == [["nid-front", "nid-back"], ["nid-front"], ["ocr"], ["table"]]
 
 
 def test_ocr_without_model_files_fails_without_loading(engine, monkeypatch, capsys):
@@ -170,10 +199,10 @@ def test_bad_input_exits_with_2_before_loading(engine, monkeypatch, capsys):
 
 
 def test_an_engine_failure_exits_with_1(engine, monkeypatch, capsys):
-    def broken(image, task):
+    def broken(items, batch_size):
         raise RuntimeError("out of memory")
 
-    monkeypatch.setattr(engine, "read", broken)
+    monkeypatch.setattr(engine, "read_many", broken)
 
     code, body = run_main(monkeypatch, capsys, {"command": "ocr", "images": [{"id": "a", "data": png()}]})
 

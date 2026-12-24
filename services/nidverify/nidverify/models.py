@@ -152,6 +152,10 @@ class NidField:
     value: str | None
     confidence: float | None
     valid: bool
+    # A person should compare the value with the card: the readings disagreed, or a check failed. The value
+    # still has the right form (valid), so this does not change which reading is chosen.
+    needs_review: bool = False
+    review_reason: str | None = None
 
 
 @dataclass(frozen=True)

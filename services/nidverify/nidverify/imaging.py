@@ -121,6 +121,29 @@ def preprocess(card: Image.Image, width: int, height: int, variant: str, region:
     return stream.getvalue()
 
 
+# The enlarged column of fields: at most this size, in multiples of the 32 px squares vision-language models read.
+FIELDS_MAX_WIDTH = 1152
+FIELDS_MAX_HEIGHT = 1088
+
+
+def field_column(card: Image.Image, region: Rect) -> bytes:
+    """
+    The column of fields right of the portrait as PNG, cut from the card at its own size and resized (Lanczos3)
+    to fill FIELDS_MAX_WIDTH x FIELDS_MAX_HEIGHT. On a whole card resized to 1200 px a line of text is about 32 px
+    tall; here it is larger, which is what the vowel signs and conjuncts of Bangla need. A little of the card
+    left of the region is kept, so no first letter is cut.
+    """
+    left = max(0, region.left - round(region.width * 0.03))
+    column = card.crop((left, max(0, region.top), card.width, card.height))
+    rgb = np.asarray(column if column.mode == "RGB" else column.convert("RGB"))
+    scale = min(FIELDS_MAX_WIDTH / column.width, FIELDS_MAX_HEIGHT / column.height)
+    width = max(32, round(column.width * scale / 32) * 32)
+    height = max(32, round(column.height * scale / 32) * 32)
+    stream = io.BytesIO()
+    Image.fromarray(resize(rgb, width, height, "lanczos3"), "RGB").save(stream, format="PNG")
+    return stream.getvalue()
+
+
 def is_inside(line: OcrLine, region: Rect | None, scale: float) -> bool:
     """Whether the centre of an OCR line (in resized coordinates) lies in a region of the card, edges included."""
     if region is None or line.width == 0:

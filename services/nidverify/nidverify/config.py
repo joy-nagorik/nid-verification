@@ -26,7 +26,11 @@ class InputError(Exception):
 
 @dataclass(frozen=True)
 class PassPlan:
-    """One reading of the card. variant: "color", "enhanced", "binary" or "beside-photo"."""
+    """
+    One reading of the card. variant: "color", "enhanced", "binary", "beside-photo" (the column of fields right of
+    the portrait, cut from the resized card) or "fields" (that column cut from the card at its full size and
+    enlarged, so the letters are larger than on the whole card).
+    """
 
     name: str
     variant: str
@@ -54,6 +58,15 @@ class OcrEngine:
     # (variable, value, GB): with that environment variable set to that value the worker runs on a GPU, and the
     # computer needs this much memory instead (an Apple GPU shares the computer's memory).
     gpu_setting: tuple[str, str, float] | None = None
+    # The readings of the back side, when they differ from the front's Bangla passes (see back_passes).
+    back: tuple[PassPlan, ...] | None = None
+    # The readings of a whole page for the documents command, when `passes` only suit an NID card.
+    pages: tuple[PassPlan, ...] | None = None
+    # A field read with a lower confidence than this is marked for a person to check. None: no such mark,
+    # because the engine's confidence was not measured against right and wrong readings.
+    review_below: float | None = None
+    # The first pass is the sharpest view of the Bangla names: its reading is kept where the passes differ.
+    first_pass_best: bool = False
 
     @property
     def on_gpu(self) -> bool:
@@ -67,7 +80,9 @@ class OcrEngine:
     @property
     def back_passes(self) -> tuple[PassPlan, ...]:
         """The back's address is in Bangla, and it has no portrait to read beside."""
-        return tuple(p for p in self.passes if p.variant != "beside-photo" and "bn" in p.languages.split(","))
+        if self.back is not None:
+            return self.back
+        return tuple(p for p in self.passes if p.variant not in ("beside-photo", "fields") and "bn" in p.languages.split(","))
 
 
 OCR_ENGINES: dict[str, OcrEngine] = {
@@ -140,16 +155,28 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             # The model reads the picture at its own resolution; an upscaled card only gives it more to read.
             upscale=False,
         ),
-        # The same worker with the 4B model: about twice the memory (9 GB of weights in bfloat16) and time.
+        # The same worker with the 4B model: about twice the memory (9 GB of weights in bfloat16). It is asked only
+        # for the card's fields ("nid-front", "nid-back"), which takes a fifth of the tokens of the whole text, and
+        # the worker generates the images of one request together. The enlarged column of fields is read first:
+        # on 19 test cards it had 42 of 50 Bangla names right, against 35 for the whole card at 1200 px. The whole
+        # card is the second opinion: where the two differ, the field is marked for checking.
         OcrEngine(
             "qwen3-vl-4b",
             "Qwen3-VL-4B",
             1200,
-            (PassPlan("card", "color", "bn,en", task="ocr"),),
+            (
+                PassPlan("fields", "fields", "bn,en", task="nid-front"),
+                PassPlan("card", "color", "bn,en", task="nid-front"),
+            ),
             folder="ocr-qwen3vl",
             min_memory_gb=11,
             worker_env=(("QWEN3VL_MODEL", "Qwen/Qwen3-VL-4B-Instruct"),),
             upscale=False,
+            back=(PassPlan("address", "color", "bn,en", task="nid-back"),),
+            pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
+            # Measured on those cards: every Bangla reading under 95 was wrong.
+            review_below=95,
+            first_pass_best=True,
         ),
         # MinerU finds the layout itself.
         OcrEngine("mineru", "MinerU", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-mineru", min_memory_gb=5),

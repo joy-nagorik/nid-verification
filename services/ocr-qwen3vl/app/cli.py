@@ -5,8 +5,9 @@
 Commands:
     health    whether the model files are downloaded (the model is not loaded)
     download  downloads the model files, then answers as health
-    ocr       {"images": [{"id", "data": base64, "task": "ocr" | "table" | "formula" | null, ...}]}: loads the model once
-              and reads every image in order
+    ocr       {"images": [{"id", "data": base64, "task": "ocr" | "table" | "formula" | "nid-front" | "nid-back" | null,
+              ...}]}: loads the model once and reads every image; the answers are in the order of the request. The two
+              NID tasks ask only for the card's fields, and their images are generated together in one batch
 
 Exit codes: 0 success, 2 bad input ({"error"}), 1 anything else ({"error"}).
 """
@@ -35,6 +36,8 @@ from .schemas import EngineInfo, Health, ImageResult, Line, MemoryUsage, OcrRun
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "15")) * 1024 * 1024
 MAX_PIXELS = int(os.getenv("MAX_MEGAPIXELS", "50")) * 1_000_000
+# How many images of the NID tasks are generated together. Each row adds its image to the memory in use.
+BATCH_SIZE = max(1, int(os.getenv("QWEN3VL_BATCH", "4")))
 # The model reads the script by itself, so there is nothing to choose.
 LANGUAGES = ["multilingual"]
 TRUNCATED = "The output was cut off at the token limit."
@@ -149,16 +152,15 @@ def recognize(request: dict) -> dict:
         started = time.perf_counter()
         ocr.load()
         load_ms = int((time.perf_counter() - started) * 1000)
-        for item in items:
-            started = time.perf_counter()
-            reading = ocr.read(item.picture, item.task)
+        readings = ocr.read_many([(item.picture, item.task) for item in items], BATCH_SIZE)
+        for item, reading in zip(items, readings, strict=True):
             results.append(
                 ImageResult(
                     id=item.id,
                     width=item.picture.width,
                     height=item.picture.height,
                     lines=[Line(**line._asdict()) for line in reading.lines],
-                    elapsed_ms=int((time.perf_counter() - started) * 1000),
+                    elapsed_ms=int(reading.seconds * 1000),
                     warnings=[TRUNCATED] if reading.truncated else [],
                 )
             )

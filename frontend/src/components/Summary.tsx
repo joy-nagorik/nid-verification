@@ -43,7 +43,11 @@ function Reading({ field, expected, engine, best, onConfirm }: {
               {Math.round(field.confidence)}%
             </span>
           )}
-          {field.value && !field.valid && <span className="tag">check</span>}
+          {field.value && (!field.valid || field.needsReview) && (
+            <span className="tag" title={field.reviewReason ?? undefined}>
+              check
+            </span>
+          )}
           {best && (
             <span
               className="badge best"

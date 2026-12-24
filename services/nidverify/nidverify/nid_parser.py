@@ -21,6 +21,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 
+from . import bangla_text
 from .models import NidField, OcrPass
 
 
@@ -437,7 +438,8 @@ def _mostly_bangla(text: str) -> bool:
 
 
 def _clean_bangla(raw: str) -> str | None:
-    value = _WHITESPACE.sub(" ", _NOT_BANGLA_NAME.sub(" ", raw)).strip(" .-ঃ")
+    # The label is already cut off, so a colon after a Bangla letter is a visarga: "মো: রহিম" is "মোঃ রহিম".
+    value = _WHITESPACE.sub(" ", _NOT_BANGLA_NAME.sub(" ", bangla_text.clean_name(raw))).strip(" .-ঃ")
     # U+0985..U+09B9 are Bangla vowels and consonants.
     return value if sum(1 for c in value if "\u0985" <= c <= "\u09b9") >= 2 else None
 

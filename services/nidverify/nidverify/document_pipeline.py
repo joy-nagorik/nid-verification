@@ -44,7 +44,9 @@ def plans_of(engine: OcrEngine) -> list[PassPlan]:
     The engine's readings of a whole page: not the NID's column beside the portrait, and for Tesseract only its
     full-page passes (layout analysis, psm 3), as the sparse ones are for the card's scattered fields.
     """
-    return [p for p in engine.passes if p.variant != "beside-photo" and p.psm in (None, 3)]
+    if engine.pages is not None:
+        return list(engine.pages)
+    return [p for p in engine.passes if p.variant not in ("beside-photo", "fields") and p.psm in (None, 3)]
 
 
 # ---------------------------------------------------------------- 1. quality

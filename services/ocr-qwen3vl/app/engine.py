@@ -1,5 +1,6 @@
 import gc
 import threading
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -20,24 +21,58 @@ PROMPTS = {
     ),
     "table": "Convert the table in this image to HTML. Output only the table.",
     "formula": "Write the formula in this image as LaTeX. Output only the formula.",
+    # One side of a Bangladesh national ID card: only the fields, as "Label: value" lines with the card's own
+    # labels, which is what the NID parser reads. Far fewer tokens than the whole card, so far less time.
+    "nid-front": (
+        "This is the front of a Bangladesh national ID card. Copy these fields exactly as printed on the card, "
+        "one per line, in this format, and write nothing else:\n"
+        "নাম: <name in Bangla>\n"
+        "Name: <name in English>\n"
+        "পিতা: <father's name>\n"
+        "মাতা: <mother's name>\n"
+        "Date of Birth: <date of birth>\n"
+        "ID NO: <ID number>\n"
+        "If the card shows স্বামী or স্ত্রী instead of পিতা, write that label. Leave out a field that is not on the "
+        "card. Do not translate or correct anything."
+    ),
+    "nid-back": (
+        "This is the back of a Bangladesh national ID card. Copy the address printed after ঠিকানা: exactly as "
+        "printed, on one line, in this format, and write nothing else:\n"
+        "ঠিকানা: <address>\n"
+        "Do not translate or correct anything."
+    ),
 }
+# Tasks whose answer is short and bounded: they get a low token limit, so a model that starts repeating itself
+# stops early, and several of them are generated together in one batch.
+SHORT_TASKS = {"nid-front": 256, "nid-back": 256}
+# The largest picture of a short task: 1600 of the 32 x 32 px squares the model reads, about 1600 x 1024 px.
+SHORT_TASK_PIXELS = 1600 * 32 * 32
 DTYPES = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}
 
 
 class Reading(NamedTuple):
     lines: list[TextLine]
     truncated: bool
+    # Time the reading took. Images generated together share their batch's time equally.
+    seconds: float = 0.0
 
 
 class _RecordProbabilities(LogitsProcessor):
-    """Keeps the probability of the token that greedy decoding picks at each step."""
+    """Keeps the probability of the token that greedy decoding picks at each step, for every row of the batch."""
 
     def __init__(self) -> None:
-        self.values: list[float] = []
+        self._steps: list[torch.Tensor] = []
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        self.values.append(float(scores[0].float().softmax(-1).max()))
+        # Kept on the device: reading it here would make the GPU wait at every token.
+        self._steps.append(scores.float().softmax(-1).amax(-1))
         return scores
+
+    def rows(self) -> list[list[float]]:
+        """One list per row: the probability at each step."""
+        if not self._steps:
+            return []
+        return torch.stack(self._steps, dim=1).cpu().tolist()
 
 
 def pick_device(requested: str) -> str:
@@ -122,7 +157,26 @@ class OcrEngine:
     def read(self, image: Image.Image, task: str) -> Reading:
         with self._lock:
             self._load()
-            return self._generate(image, task)
+            return self._generate([image], [task])[0]
+
+    def read_many(self, items: list[tuple[Image.Image, str]], batch_size: int = 4) -> list[Reading]:
+        """
+        Reads every image, in order. Images with a short task are generated together, up to batch_size at a
+        time: a step costs about the same for several rows as for one, so the batch takes as long as its longest
+        answer instead of the sum of all. The other tasks are read one at a time, as their answers can be long.
+        """
+        with self._lock:
+            self._load()
+            readings: list[Reading | None] = [None] * len(items)
+            short = [i for i, (_, task) in enumerate(items) if task in SHORT_TASKS]
+            for start in range(0, len(short), max(1, batch_size)):
+                group = short[start : start + max(1, batch_size)]
+                for i, reading in zip(group, self._generate([items[i][0] for i in group], [items[i][1] for i in group])):
+                    readings[i] = reading
+            for i, (image, task) in enumerate(items):
+                if readings[i] is None:
+                    readings[i] = self._generate([image], [task])[0]
+            return readings  # type: ignore[return-value]
 
     def _download(self) -> str:
         if self._path is None:
@@ -150,30 +204,70 @@ class OcrEngine:
             .eval()
         )
 
-    def _generate(self, image: Image.Image, task: str) -> Reading:
-        messages = [
-            {"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": PROMPTS[task]}]}
+    @staticmethod
+    def _processor_options(tasks: list[str]) -> dict:
+        options: dict = {"padding": True} if len(tasks) > 1 else {}
+        if all(task in SHORT_TASKS for task in tasks):
+            # A card needs no more: a larger picture (a tall scan of both sides) is made smaller, which bounds
+            # the time and memory of a row. The two numbers are areas in pixels, despite their names.
+            options["images_kwargs"] = {"size": {"shortest_edge": 64 * 32 * 32, "longest_edge": SHORT_TASK_PIXELS}}
+        return options
+
+    def _generate(self, images: list[Image.Image], tasks: list[str]) -> list[Reading]:
+        """One generation for all the images: each row has its own image and prompt."""
+        started = time.perf_counter()
+        conversations = [
+            [{"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": PROMPTS[task]}]}]
+            for image, task in zip(images, tasks, strict=True)
         ]
+        tokenizer = self._processor.tokenizer
+        # Rows of different length are padded on the left, so every row ends where its answer starts.
+        tokenizer.padding_side = "left"
         inputs = self._processor.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt"
+            conversations if len(conversations) > 1 else conversations[0],
+            add_generation_prompt=True,
+            tokenize=True,
+            return_dict=True,
+            return_tensors="pt",
+            processor_kwargs=self._processor_options(tasks),
         ).to(self.device)
         inputs.pop("token_type_ids", None)
         inputs["pixel_values"] = inputs["pixel_values"].to(self._dtype)
 
+        limit = max(min(self._max_new_tokens, SHORT_TASKS.get(task, self._max_new_tokens)) for task in tasks)
         probabilities = _RecordProbabilities()
         with torch.inference_mode():
             output = self._model.generate(
                 **inputs,
-                max_new_tokens=self._max_new_tokens,
+                max_new_tokens=limit,
                 do_sample=False,
                 logits_processor=LogitsProcessorList([probabilities]),
             )
 
-        tokens = output[0][inputs["input_ids"].shape[-1] :].tolist()
-        special = set(self._processor.tokenizer.all_special_ids)
-        kept = [(t, p) for t, p in zip(tokens, probabilities.values) if t not in special]
-        decode = self._processor.tokenizer.decode
-        text = decode([t for t, _ in kept])
-        confidences = line_confidences([decode([t]) for t, _ in kept], [p for _, p in kept])
-        truncated = len(tokens) >= self._max_new_tokens and tokens[-1] not in special
-        return Reading(build_lines(text, confidences), truncated)
+        prompt_length = inputs["input_ids"].shape[-1]
+        special = set(tokenizer.all_special_ids)
+        ends = _end_tokens(self._model, tokenizer)
+        decode = tokenizer.decode
+        rows = probabilities.rows()
+        seconds = (time.perf_counter() - started) / len(images)
+        readings = []
+        for row, row_probabilities in zip(output, rows, strict=True):
+            tokens = row[prompt_length:].tolist()
+            # A row that finished before the others is filled with padding after its end token.
+            end = next((i for i, token in enumerate(tokens) if token in ends), None)
+            written = tokens if end is None else tokens[:end]
+            kept = [(t, p) for t, p in zip(written, row_probabilities) if t not in special]
+            text = decode([t for t, _ in kept])
+            confidences = line_confidences([decode([t]) for t, _ in kept], [p for _, p in kept])
+            truncated = end is None and len(tokens) >= limit
+            readings.append(Reading(build_lines(text, confidences), truncated, seconds))
+        return readings
+
+
+def _end_tokens(model, tokenizer) -> set[int]:
+    """The tokens that end an answer: the model's end tokens and the padding that follows them in a batch."""
+    configured = model.generation_config.eos_token_id
+    ends = set(configured if isinstance(configured, list) else [configured])
+    ends.update(t for t in (tokenizer.eos_token_id, tokenizer.pad_token_id) if t is not None)
+    ends.discard(None)
+    return ends
