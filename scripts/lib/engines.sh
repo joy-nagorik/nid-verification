@@ -2,13 +2,15 @@
 # Which engines to install, from services/.env. Sourced by scripts/dev.sh, install-local.sh and install-vps.sh,
 # after they set ROOT.
 #
-#   select_engines        sets SELECTED (space-separated OCR engine ids) and FOLDERS (services/ folders to install).
+#   select_engines        sets SELECTED (space-separated OCR engine ids) and FOLDERS (services/ folders to install,
+#                         each once: qwen3-vl and qwen3-vl-4b share one).
+#   engine_env <id>       environment variables for the engine's worker (which model a shared worker runs).
 #                         OCR_ENGINES in the environment overrides services/.env; save_engines writes it there.
 #   save_engines          creates services/.env from services/.env.example if needed, and stores an override.
 #   sync_api_env <file>   creates the API's .env from its example, running the installed engines.
 #   frontend_env          creates frontend/.env (the API's base URL for the dev server) from its example.
 
-ALL_OCR_ENGINES="tesseract jonaki orus easyocr paddleocr-vl glm-ocr qwen3-vl mineru chandra"
+ALL_OCR_ENGINES="tesseract jonaki orus easyocr paddleocr-vl glm-ocr qwen3-vl qwen3-vl-4b mineru chandra"
 SERVICES_ENV="$ROOT/services/.env"
 OCR_ENGINES_GIVEN="${OCR_ENGINES:-}"
 
@@ -44,10 +46,19 @@ engine_folder() {
     easyocr) echo ocr-easyocr ;;
     paddleocr-vl) echo ocr-paddleocr-vl ;;
     glm-ocr) echo ocr-glm ;;
-    qwen3-vl) echo ocr-qwen3vl ;;
+    qwen3-vl | qwen3-vl-4b) echo ocr-qwen3vl ;;
     mineru) echo ocr-mineru ;;
     chandra) echo ocr-chandra ;;
     *) return 1 ;;
+  esac
+}
+
+# Environment variables for an OCR engine's worker, as NAME=value words, when engines share a folder. The same
+# values as worker_env in services/nidverify/nidverify/config.py.
+engine_env() {
+  case "$1" in
+    qwen3-vl) echo QWEN3VL_MODEL=Qwen/Qwen3-VL-2B-Instruct ;;
+    qwen3-vl-4b) echo QWEN3VL_MODEL=Qwen/Qwen3-VL-4B-Instruct ;;
   esac
 }
 
@@ -66,7 +77,7 @@ select_engines() {
       echo "Unknown OCR engine '$id' in OCR_ENGINES. Use: $ALL_OCR_ENGINES." >&2
       return 1
     fi
-    [[ -z $folder ]] || FOLDERS="$FOLDERS $folder"
+    [[ -z $folder || " $FOLDERS " == *" $folder "* ]] || FOLDERS="$FOLDERS $folder"
   done
 }
 

@@ -508,3 +508,31 @@ details.notes p { margin: 4px 0 0; }
 .reasons { font-size: 0.8rem; font-weight: 600; color: var(--bad); }
 .verification.review .reasons { color: var(--warn); }
 .checklist small.note { color: var(--warn); }
+
+/* Other documents (e-TIN, bank, income) */
+.pages { display: flex; gap: 4px; margin-left: auto; font-size: 0.82rem; }
+.pages a { padding: 3px 9px; border-radius: 6px; color: var(--accent); text-decoration: none; border: 1px solid transparent; }
+.pages a:hover { border-color: var(--border); }
+.pages a[aria-current='page'] { background: var(--accent); color: var(--on-accent); }
+.dropzone.small-zone { height: 64px; }
+.page-thumbs { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 0; padding: 0; list-style: none; }
+.page-thumbs li { position: relative; }
+.page-thumbs img { display: block; width: 54px; height: 72px; object-fit: cover; border: 1px solid var(--border); border-radius: 5px; }
+.page-thumbs button { position: absolute; top: 2px; right: 2px; padding: 0 5px; line-height: 1.3; background: var(--panel); }
+.page-thumbs small { position: absolute; left: 3px; bottom: 2px; font-size: 0.66rem; color: var(--muted); background: var(--panel); border-radius: 3px; padding: 0 3px; }
+.doc-summary { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: flex-start; }
+.doc-engine { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.doc-engine h3 small { font-weight: 400; }
+.doc-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 6px; }
+@container (max-width: 619px) { .doc-columns { grid-template-columns: minmax(0, 1fr); } }
+.doc-pages { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.doc-pages .card-view img { max-height: 60vh; }
+
+/* The OCR engines to run, ticked on the NID and documents pages. */
+.engine-picker { margin: 8px 0 0; padding: 0; border: 0; font-size: 0.8rem; }
+.engine-picker legend { padding: 0; margin-bottom: 3px; color: var(--muted); }
+.engine-options { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.engine-options label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.engine-options input { margin: 0; }
+.engine-picker p { margin: 4px 0 0; }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }

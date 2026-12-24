@@ -46,6 +46,23 @@ class OcrEngine:
     folder: str | None
     # Memory, in GB, the computer needs to run it on the CPU: its measured peak plus room for the rest.
     min_memory_gb: float = 0
+    # Environment variables for its worker, when several engines share one worker folder.
+    worker_env: tuple[tuple[str, str], ...] = ()
+    # Whether a card narrower than the quality check's minimum is enlarged (IMAGE_UPSCALER) before this engine reads
+    # it. False: it gets the card only resized to card_width.
+    upscale: bool = True
+    # (variable, value, GB): with that environment variable set to that value the worker runs on a GPU, and the
+    # computer needs this much memory instead (an Apple GPU shares the computer's memory).
+    gpu_setting: tuple[str, str, float] | None = None
+
+    @property
+    def on_gpu(self) -> bool:
+        return self.gpu_setting is not None and os.getenv(self.gpu_setting[0], "").strip().lower() == self.gpu_setting[1]
+
+    @property
+    def memory_gb(self) -> float:
+        """Memory the computer needs to run it, where it is set to run."""
+        return self.gpu_setting[2] if self.gpu_setting is not None and self.on_gpu else self.min_memory_gb
 
     @property
     def back_passes(self) -> tuple[PassPlan, ...]:
@@ -113,14 +130,39 @@ OCR_ENGINES: dict[str, OcrEngine] = {
         # A general vision-language model: it reads the whole card, the column beside the portrait included, so
         # one view is enough. Measured peak about 5 GB in bfloat16 on a CPU.
         OcrEngine(
-            "qwen3-vl", "Qwen3-VL-2B", 1200, (PassPlan("card", "color", "bn,en", task="ocr"),), folder="ocr-qwen3vl",
+            "qwen3-vl",
+            "Qwen3-VL-2B",
+            1200,
+            (PassPlan("card", "color", "bn,en", task="ocr"),),
+            folder="ocr-qwen3vl",
             min_memory_gb=6,
+            worker_env=(("QWEN3VL_MODEL", "Qwen/Qwen3-VL-2B-Instruct"),),
+            # The model reads the picture at its own resolution; an upscaled card only gives it more to read.
+            upscale=False,
+        ),
+        # The same worker with the 4B model: about twice the memory (9 GB of weights in bfloat16) and time.
+        OcrEngine(
+            "qwen3-vl-4b",
+            "Qwen3-VL-4B",
+            1200,
+            (PassPlan("card", "color", "bn,en", task="ocr"),),
+            folder="ocr-qwen3vl",
+            min_memory_gb=11,
+            worker_env=(("QWEN3VL_MODEL", "Qwen/Qwen3-VL-4B-Instruct"),),
+            upscale=False,
         ),
         # MinerU finds the layout itself.
         OcrEngine("mineru", "MinerU", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-mineru", min_memory_gb=5),
-        # One pass only: the model is large and slow.
+        # One pass only: the model is large and slow. On an Apple GPU (CHANDRA_BACKEND=mlx) it is an 8-bit
+        # conversion of 5.2 GB.
         OcrEngine(
-            "chandra", "Chandra OCR", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-chandra", min_memory_gb=24
+            "chandra",
+            "Chandra OCR",
+            1200,
+            (PassPlan("card", "color", "bn,en"),),
+            folder="ocr-chandra",
+            min_memory_gb=24,
+            gpu_setting=("CHANDRA_BACKEND", "mlx", 10),
         ),
     ]
 }
@@ -167,7 +209,10 @@ def ids(text: str | None) -> list[str]:
 
 
 def select_ocr(text: str | None) -> list[OcrEngine]:
+    """The engines named, in order; `all` names every engine in the catalog (the health check lists them so)."""
     chosen = ids(text)
+    if chosen == ["all"]:
+        return list(OCR_ENGINES.values())
     if not chosen:
         raise InputError("No OCR engine is selected. Set OCR_ENGINES in the API's .env.")
     unknown = [i for i in chosen if i not in OCR_ENGINES]
@@ -213,14 +258,17 @@ def machine_memory_gb() -> float:
     return psutil.virtual_memory().total / 1024**3
 
 
+def gpu_allowed() -> bool:
+    """Whether engines set to run on a GPU are run: NIDVERIFY_ALLOW_GPU. Off by default; the target servers have none."""
+    return os.getenv("NIDVERIFY_ALLOW_GPU", "").strip().lower() in ("1", "true", "yes")
+
+
 def ocr_skip_reason(engine: OcrEngine) -> str | None:
-    """Why this computer cannot run the engine on its CPU, or None if it can."""
+    """Why this computer cannot run the engine where it is set to run, or None if it can."""
     if engine.folder is not None and not worker_python(engine.folder).exists():
         return f"{engine.name} is not installed: run 'uv sync' in services/{engine.folder}."
     memory = machine_memory_gb()
-    if memory < engine.min_memory_gb:
-        return (
-            f"{engine.name} needs about {engine.min_memory_gb:.0f} GB of memory on a CPU; "
-            f"this computer has {memory:.1f} GB."
-        )
+    if memory < engine.memory_gb:
+        where = "on the GPU" if engine.on_gpu else "on a CPU"
+        return f"{engine.name} needs about {engine.memory_gb:.0f} GB of memory {where}; this computer has {memory:.1f} GB."
     return None

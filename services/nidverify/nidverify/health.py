@@ -1,4 +1,4 @@
-"""The health command: whether each selected engine is installed and has its model files. Loads no model."""
+"""The health command: whether each offered engine is installed and has its model files. Loads no model."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import tesseract, workers
-from .config import FACE_FOLDER, QUALITY_FOLDER, FaceEngine, OcrEngine, ocr_skip_reason
+from .config import FACE_FOLDER, QUALITY_FOLDER, FaceEngine, OcrEngine, gpu_allowed, ocr_skip_reason
 from .models import FaceEngineHealth, HealthResponse, OcrEngineHealth, QualityServiceHealth
 from .workers import WorkerError
 
@@ -21,7 +21,9 @@ def ocr_health(engine: OcrEngine) -> OcrEngineHealth:
         if engine.folder is None:
             answer = tesseract.health()
         else:
-            answer = workers.call(engine.folder, {"command": "health"}, engine.name, TIMEOUT_SECONDS)
+            answer = workers.call(
+                engine.folder, {"command": "health"}, engine.name, TIMEOUT_SECONDS, env=engine.worker_env
+            )
     except WorkerError as error:
         return OcrEngineHealth(engine.id, engine.name, False, None, None, [], str(error), skip_reason=str(error))
 
@@ -31,8 +33,11 @@ def ocr_health(engine: OcrEngine) -> OcrEngineHealth:
     device = info.get("device") or "cpu"
     if not ok:
         skip = error or f"{engine.name} is not ready."
-    elif device.lower() != "cpu":
-        skip = f"{engine.name} is set to run on the GPU ({device}); only CPU engines are run."
+    elif device.lower() != "cpu" and not gpu_allowed():
+        skip = (
+            f"{engine.name} is set to run on the GPU ({device}); only CPU engines are run "
+            "(set NIDVERIFY_ALLOW_GPU=true to run it)."
+        )
     else:
         skip = ocr_skip_reason(engine)
     return OcrEngineHealth(
@@ -95,6 +100,7 @@ def quality_health(upscaler: str) -> QualityServiceHealth:
 
 def check(
     ocr: list[OcrEngine],
+    default_ocr: list[OcrEngine],
     upscaler: str,
     detectors: list[FaceEngine],
     matchers: list[FaceEngine],
@@ -111,8 +117,11 @@ def check(
         face_states = face_job.result()
         quality = quality_job.result()
 
+    # `ocr` lists every engine the web app may choose from; `selected.ocr` those ticked at first. Only those count
+    # towards `ok`: an offered engine that is not installed is reported, not an error, until someone chooses it.
+    defaults = {e.id for e in default_ocr}
     selected: dict[str, Any] = {
-        "ocr": [e.id for e in ocr],
+        "ocr": [e.id for e in default_ocr],
         "upscaler": upscaler,
         "detectors": [e.id for e in detectors],
         "matchers": [e.id for e in matchers],
@@ -120,7 +129,9 @@ def check(
         "checkers": [e.id for e in checkers],
     }
     return HealthResponse(
-        all(s.available for s in ocr_states) and all(s.available for s in face_states) and quality.available,
+        all(s.available for s in ocr_states if s.id in defaults)
+        and all(s.available for s in face_states)
+        and quality.available,
         ocr_states,
         face_states,
         quality,

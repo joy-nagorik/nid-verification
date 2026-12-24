@@ -123,10 +123,11 @@ install_python() {
   cd "$ROOT"
 }
 
-# Asks an engine worker to download its model files: one JSON request on stdin, the answer on stdout.
+# Asks an engine worker to download its model files: one JSON request on stdin, the answer on stdout. Any further
+# arguments are NAME=value settings for the worker (engine_env).
 download() {
   local folder="$1" answer
-  answer="$(cd "$ROOT/services/$folder" && echo '{"command": "download"}' | .venv/bin/python -m app.cli)" || {
+  answer="$(cd "$ROOT/services/$folder" && echo '{"command": "download"}' | env "${@:2}" .venv/bin/python -m app.cli)" || {
     echo "$answer" >&2
     return 1
   }
@@ -144,13 +145,23 @@ download_models() {
     fi
   fi
 
-  local folder
+  local folder id
   for folder in $FOLDERS; do
     [[ $folder == nidverify ]] && continue
     step "Downloading the $folder models (several GB on the first run for the large models)"
     # Jonaki 3 is gated on Hugging Face: without access, the rest of the install goes on.
     if [[ $folder == ocr-jonaki ]]; then
       retry download "$folder" || warn "Jonaki 3 was not downloaded. It is gated: ask for access at https://huggingface.co/islamsidratul/jonaki-bangla-ocr-v3, then log in with 'hf auth login' (or set HF_TOKEN) and run this again. Until then the app reports Jonaki as not downloaded."
+      continue
+    fi
+    # A folder shared by several engines (Qwen3-VL 2B and 4B) downloads the model of each selected one.
+    if [[ $folder == ocr-qwen3vl ]]; then
+      for id in $SELECTED; do
+        [[ $(engine_folder "$id") == "$folder" ]] || continue
+        echo "$id"
+        # shellcheck disable=SC2046 # engine_env gives NAME=value words
+        retry download "$folder" $(engine_env "$id")
+      done
       continue
     fi
     retry download "$folder"

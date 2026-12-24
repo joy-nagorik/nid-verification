@@ -1,8 +1,12 @@
 # Qwen3-VL worker
 
 Reads the text of an image with the [Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct)
-vision-language model through Hugging Face `transformers`, locally on the CPU. Same request and answer shape as the
-other OCR workers. The model is Apache-2.0 licensed and needs no account.
+or [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) vision-language model through Hugging
+Face `transformers`, locally on the CPU. Same request and answer shape as the other OCR workers. Both models are
+Apache-2.0 licensed and need no account.
+
+One worker serves two engines of the NID orchestrator: `qwen3-vl` runs 2B and `qwen3-vl-4b` runs 4B. The
+orchestrator chooses by setting `QWEN3VL_MODEL` for the worker; without it the worker runs 2B.
 
 ## Run
 
@@ -12,13 +16,14 @@ so the model is loaded once per request and its memory is freed when the process
 
 ```bash
 uv sync
-echo '{"command":"download"}' | .venv/bin/python -m app.cli   # once: fetches the model into models/ (about 4.3 GB)
+echo '{"command":"download"}' | .venv/bin/python -m app.cli   # once: fetches 2B into models/ (about 4.3 GB)
+echo '{"command":"download"}' | QWEN3VL_MODEL=Qwen/Qwen3-VL-4B-Instruct .venv/bin/python -m app.cli   # 4B (8.9 GB)
 echo '{"command":"health"}' | .venv/bin/python -m app.cli
 ```
 
 After the download no internet is needed. Tests: `uv run pytest` (they use a fake engine).
 
-It runs in bfloat16 by default, which needs about 4.5 GB of memory for the weights; float32 needs about 9 GB.
+It runs in bfloat16 by default. The weights need about 4.5 GB of memory for 2B and 9 GB for 4B; float32 doubles that.
 
 ## Requests
 
@@ -51,6 +56,10 @@ anything if the model is not downloaded.
 
 Like the other vision-language models, it can write plausible text that is not on the image.
 
+The NID orchestrator does not enlarge small cards for this worker (`upscale=False` in
+`services/nidverify/nidverify/config.py`), whatever `IMAGE_UPSCALER` says: the model reads the picture at its own
+resolution, so an upscaled card only gives it more to read. The card is only resized to 1200 px wide.
+
 Exit codes: `0` success; `2` bad input (bad JSON, unknown command, bad base64, not an image, over 15 MB or
 50 megapixels, unknown task), with `{"error": "..."}` on stdout, checked before the model is loaded; `1` any other
 failure, also with `{"error": "..."}`.
@@ -61,7 +70,8 @@ failure, also with `{"error": "..."}`.
 | --- | --- |
 | `QWEN3VL_DEVICE` | `cpu` (or `auto`: `cuda`, else `mps`, else `cpu`) |
 | `QWEN3VL_DTYPE` | `bfloat16` (or `float32`, `float16`) |
-| `QWEN3VL_MODEL` / `QWEN3VL_REVISION` | `Qwen/Qwen3-VL-2B-Instruct`, pinned commit |
+| `QWEN3VL_MODEL` | `Qwen/Qwen3-VL-2B-Instruct` (or `Qwen/Qwen3-VL-4B-Instruct`) |
+| `QWEN3VL_REVISION` | the pinned commit of the chosen model (`REVISIONS` in `app/cli.py`); needed for any other model |
 | `QWEN3VL_MODEL_DIR` | `models/` in this folder |
 | `QWEN3VL_MAX_TOKENS` | `1024` |
 | `MAX_UPLOAD_MB` / `MAX_MEGAPIXELS` | `15` / `50` |

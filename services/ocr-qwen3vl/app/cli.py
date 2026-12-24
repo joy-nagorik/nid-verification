@@ -1,4 +1,4 @@
-"""Command-line worker for Qwen3-VL-2B: one JSON request on stdin, one JSON answer on stdout. Logs go to stderr.
+"""Command-line worker for Qwen3-VL (2B by default, or 4B): one JSON request on stdin, one JSON answer on stdout. Logs go to stderr.
 
     echo '{"command": "health"}' | .venv/bin/python -m app.cli
 
@@ -39,6 +39,13 @@ MAX_PIXELS = int(os.getenv("MAX_MEGAPIXELS", "50")) * 1_000_000
 LANGUAGES = ["multilingual"]
 TRUNCATED = "The output was cut off at the token limit."
 NOT_DOWNLOADED = "The model is not downloaded yet. Run the download command."
+DEFAULT_MODEL = "Qwen/Qwen3-VL-2B-Instruct"
+# The commit of each supported model, pinned so an upstream change cannot alter behaviour unnoticed.
+# QWEN3VL_MODEL chooses the model; QWEN3VL_REVISION, if set, replaces its pin.
+REVISIONS = {
+    "Qwen/Qwen3-VL-2B-Instruct": "89644892e4d85e24eaac8bacfd4f463576704203",
+    "Qwen/Qwen3-VL-4B-Instruct": "ebb281ec70b05090aa6165b016eac8ec08e71b17",
+}
 
 
 class InputError(Exception):
@@ -58,13 +65,18 @@ def get_engine() -> OcrEngine:
     """Creating the engine does not load the model."""
     global _engine
     if _engine is None:
+        model_id = os.getenv("QWEN3VL_MODEL") or DEFAULT_MODEL
+        revision = os.getenv("QWEN3VL_REVISION") or REVISIONS.get(model_id)
+        if revision is None:
+            raise RuntimeError(
+                f"No pinned revision for {model_id}. Set QWEN3VL_REVISION, or use one of: {', '.join(REVISIONS)}."
+            )
         _engine = OcrEngine(
-            model_id=os.getenv("QWEN3VL_MODEL", "Qwen/Qwen3-VL-2B-Instruct"),
-            # Pinned, so an upstream change to the model cannot alter behaviour unnoticed.
-            revision=os.getenv("QWEN3VL_REVISION", "89644892e4d85e24eaac8bacfd4f463576704203"),
+            model_id=model_id,
+            revision=revision,
             model_dir=Path(os.getenv("QWEN3VL_MODEL_DIR", SERVICE_DIR / "models")),
             device=os.getenv("QWEN3VL_DEVICE", "cpu"),
-            # bfloat16 halves the memory float32 needs (about 4.5 GB instead of 9 GB).
+            # bfloat16 halves the memory float32 needs (2B: about 4.5 GB instead of 9 GB; 4B: 9 GB instead of 18).
             dtype=os.getenv("QWEN3VL_DTYPE", "bfloat16"),
             max_new_tokens=int(os.getenv("QWEN3VL_MAX_TOKENS", "1024")),
         )

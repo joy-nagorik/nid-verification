@@ -23,6 +23,7 @@ export type OcrEngineId =
   | 'paddleocr-vl'
   | 'glm-ocr'
   | 'qwen3-vl'
+  | 'qwen3-vl-4b'
   | 'mineru'
   | 'chandra'
 
@@ -221,6 +222,45 @@ export type OcrResponse = {
   elapsedMs: number
 }
 
+/** The KYC documents read besides the NID. */
+export type DocumentType = 'etin' | 'bank' | 'income'
+
+/** One page as an engine read it. */
+export type DocumentPage = {
+  image: { dataUrl: string; width: number; height: number }
+  rawText: string
+  lines: TextLine[]
+  /** Null if the page was not checked (upscaling off, or the service failed). */
+  quality: SideQuality | null
+}
+
+export type DocumentExtraction = Received & {
+  engine: { id: OcrEngineId; name: string; version: string | null }
+  documentType: DocumentType
+  fields: NidField[]
+  pages: DocumentPage[]
+  /** The document type's phrases found in the text. */
+  recognized: string[]
+  warnings: string[]
+  elapsedMs: number
+  ocrElapsedMs: number
+  memory: MemoryUsage
+  loadMs: number
+}
+
+export type DocumentResponse = {
+  documentType: DocumentType
+  title: string
+  engines: ModelRun<OcrEngineId, DocumentExtraction>[]
+  best: Best
+  fields: ChosenField[]
+  /** Whether the document's key value (TIN, account number, income) was read. */
+  documentRead: VerificationCheck
+  /** Whether the name on the document matches the NID's. */
+  nameMatch: VerificationCheck
+  elapsedMs: number
+}
+
 export type FaceResponse = {
   detection: ModelRun<DetectorId, DetectionRun>[]
   matching: ModelRun<MatcherId, FaceMatch>[]
@@ -239,8 +279,9 @@ export type LivenessResponse = {
   elapsedMs: number
 }
 
-/** The models the API runs, as its .env selects them. The web app does not choose. */
+/** The models the API runs, as its .env selects them. The web app chooses only the OCR engines. */
 export type SelectedModels = {
+  /** The OCR engines ticked at first (OCR_ENGINES); the page may choose others from `Health.ocr`. */
   ocr: OcrEngineId[]
   upscaler: Upscaler
   detectors: DetectorId[]
@@ -249,8 +290,9 @@ export type SelectedModels = {
   checkers: LivenessCheckerId[]
 }
 
-/** Only the selected models are listed. */
+/** The face libraries listed are those selected; the OCR engines, every one the web app may choose from. */
 export type Health = {
+  /** Whether the selected models and the default OCR engines are ready. */
   ok: boolean
   ocr: OcrEngineHealth[]
   face: FaceEngineHealth[]
@@ -293,15 +335,42 @@ function received<R extends { result: object | null }>(runs: R[]): R[] {
 }
 
 /**
- * Has the API read the card with the engines its .env selects, one after another. It skips those that cannot run
- * on its CPU, picks the best reading of each field (closest to `expected` where given) and checks the NID was read.
+ * Has the API read the card with the chosen engines, one after another. It skips those that cannot run on its CPU,
+ * picks the best reading of each field (closest to `expected` where given) and checks the NID was read.
  */
-export async function runOcr(front: File, back: File | null, expected: Record<string, string>, signal: AbortSignal) {
+export async function runOcr(
+  front: File,
+  back: File | null,
+  engines: OcrEngineId[],
+  expected: Record<string, string>,
+  signal: AbortSignal,
+) {
   const form = new FormData()
   form.append('image', front)
+  form.append('engines', engines.join(','))
   if (back) form.append('back', back)
   form.append('expected', JSON.stringify(expected))
   const response = await post<OcrResponse>('/api/ocr', form, signal)
+  return { ...response, engines: received(response.engines) }
+}
+
+/**
+ * Has the API read a KYC document's pages with the chosen OCR engines and pick the best readings. With the NID's
+ * names, it also checks that the name on the document matches.
+ */
+export async function runDocument(
+  type: DocumentType,
+  pages: File[],
+  engines: OcrEngineId[],
+  nid: Record<string, string> | null,
+  signal: AbortSignal,
+) {
+  const form = new FormData()
+  form.append('type', type)
+  form.append('engines', engines.join(','))
+  pages.forEach((page) => form.append('pages', page))
+  if (nid) form.append('nid', JSON.stringify(nid))
+  const response = await post<DocumentResponse>('/api/document', form, signal)
   return { ...response, engines: received(response.engines) }
 }
 

@@ -1,7 +1,7 @@
 [project]
 name = "ocr-qwen3vl"
 version = "1.0.0"
-description = "Command-line OCR worker built on the Qwen3-VL-2B vision-language model"
+description = "Command-line OCR worker built on the Qwen3-VL-2B or -4B vision-language model"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "huggingface-hub>=1.0",

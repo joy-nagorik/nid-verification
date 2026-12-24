@@ -15,7 +15,8 @@ builder.Services.AddSingleton(ModelOptions.From(builder.Configuration));
 builder.Services.AddSingleton<PythonRunner>();
 
 var upload = builder.Configuration.GetSection(UploadOptions.Section).Get<UploadOptions>() ?? new UploadOptions();
-var maxRequestBytes = (upload.MaxFileSizeMb * 2L + 1) * 1024 * 1024;
+// The largest request: the NID's two sides, or a document's pages, at the file size limit each.
+var maxRequestBytes = (upload.MaxFileSizeMb * (long)Math.Max(2, upload.MaxPages) + 1) * 1024 * 1024;
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = maxRequestBytes);
 builder.Services.Configure<FormOptions>(f =>
 {

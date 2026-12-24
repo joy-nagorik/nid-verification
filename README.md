@@ -1,7 +1,7 @@
 # NID Verify (R&D prototype)
 
 Upload or photograph the front of a Bangladesh National ID card, and optionally its back, read the text
-with several OCR engines side by side (Jonaki 3, Orus OCR, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, Qwen3-VL, MinerU, Chandra),
+with several OCR engines side by side (Jonaki 3, Orus OCR, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, Qwen3-VL 2B and 4B, MinerU, Chandra),
 cut out its photo
 and signature, and compare the photo with a selfie. Face detection, matching and liveness run with several libraries,
 with their results side by side. Which models run is set in the API's `.env`, not in the web app.
@@ -45,7 +45,7 @@ Each is made from its `.env.example` on the first run of any of those scripts. T
 OCR_ENGINES=jonaki,orus
 ```
 
-OCR engines to install: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl`, `mineru`, `chandra`.
+OCR engines to install: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl` (2B), `qwen3-vl-4b`, `mineru`, `chandra`.
 The default, `jonaki,orus`, needs about 2 GB of memory per engine, so it runs on a small server. The package, the face
 models and the image-quality models are always installed. After adding an engine, run the install script again, then
 add it to the API's `.env` too. An install script run as `OCR_ENGINES=tesseract,mineru scripts/install-local.sh`
@@ -58,10 +58,12 @@ the API reports that engine as not installed and skips it.
 | --- | --- |
 | `PYTHON_PACKAGE_DIR` | The folder of the Python package; the command runs there. Relative to `backend/NidVerify.Api`. |
 | `PYTHON_EXECUTABLE` | The Python to run: relative to the package folder (`.venv/bin/python`), a full path, or a command |
-| `PYTHON_TIMEOUT_SECONDS` | A command that takes longer is stopped (default 900) |
+| `PYTHON_TIMEOUT_SECONDS` | A command that takes longer is stopped (default 3600) |
+| `NIDVERIFY_WORKER_TIMEOUT` | One OCR engine's reading that takes longer is stopped and reported (default 3300) |
 | `PYTHON_MAX_CONCURRENT` | Model commands that may run at once (default 1); the others wait |
-| `OCR_ENGINES` | OCR engines, run in this order: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl`, `mineru`, `chandra` |
-| `IMAGE_UPSCALER` | `fsrcnn`, `edsr`, `lanczos` or `off` |
+| `OCR_ENGINES` | OCR engines ticked at first on the page, and run when a request names none: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl` (2B), `qwen3-vl-4b`, `mineru`, `chandra` (default `tesseract,orus`) |
+| `OCR_ENGINES_OFFERED` | The OCR engines the page may choose from, or `all` (default); the API refuses a request for any other |
+| `IMAGE_UPSCALER` | `fsrcnn`, `edsr`, `lanczos` or `off`: how cards under 1000 px wide are enlarged before OCR. `qwen3-vl` and `qwen3-vl-4b` always get the card without enlarging |
 | `FACE_DETECTORS` | `faceaisharp`, `mediapipe`, `yunet` (empty for none) |
 | `FACE_MATCHERS` | `faceaisharp`, `insightface` (empty for none) |
 | `FACE_PASSIVE_LIVENESS` | `minifasnet`, or empty for none |
@@ -153,6 +155,26 @@ Fields: Bangla name, English name, father, mother, husband/wife, date of birth, 
 (10, 13 or 17 digits) from the front, and the address from the back (one Bangla line, not split into
 village, district and so on). If the face-engines worker fails, text is still read but nothing is cut out.
 
+## Other documents
+
+The **Other documents** page (`/documents`, linked at the top) reads three KYC documents besides the NID, each on its
+own, with the same OCR engines: the **e-TIN certificate**, a **bank cheque or statement**, and a **source of fund or
+income document** (salary certificate, pay slip, tax return acknowledgement, trade licence, and so on). Upload images,
+a PDF (its pages become images in the browser) or camera photos: up to 5 pages each.
+
+| Document | Fields |
+| --- | --- |
+| e-TIN certificate | TIN (12 digits), name, father's / husband's name, mother's name, current and permanent address, taxes circle and zone, status, issue date |
+| Bank cheque or statement | Kind (cheque or statement), bank, branch, account name and number, routing number, cheque number (also from the cheque's MICR line), statement period, opening and closing balance, currency |
+| Source of fund / income | Kind of document, name, employer / organisation, designation, TIN, monthly and annual income, period or assessment year, issue date |
+
+Fields are read from labels (`Account No: ...`, on the same line or the next) with pattern fallbacks (the TIN's 12
+digits, amounts, dates, the MICR digits); Markdown and HTML tables from the vision-language models are flattened
+first. Two checks come back: whether the document was read (its key value, and phrases showing it is that kind of
+document) and whether its name matches the NID's, once the NID page has read the NID (from 90% alike it matches,
+under 70% it fails). For research only: nothing here proves a document is genuine. Tested on invented, typed pages
+only so far, not on real scans.
+
 ## Face libraries
 
 The libraries are set in the API's `.env`; click **Run face checks**. The live check has its own button, because it
@@ -187,15 +209,17 @@ browser sends the frames, so it can be fooled. See the
 
 ## API of the NID app
 
-The web app makes three calls, one per button. It sends no model ids: each call runs the models the `.env` selects,
-on the CPU, one after another, as one `python -m nidverify` command, and answers once they are all done: each model's result (or why it was skipped or failed), the best of them and
+The web app makes four calls, one per button. The OCR engines are ticked on the page (both pages share the choice,
+which the browser remembers; at first `OCR_ENGINES`) and go with the OCR and document calls; the face libraries are
+the ones the `.env` selects. Each call runs its models on the CPU, one after another, as one `python -m nidverify` command, and answers once they are all done: each model's result (or why it was skipped or failed), the best of them and
 its part of the verification summary. The page only shows the answers; it puts the four checks together for the
 headline.
 
 | Method and path | Form fields | Returns |
 | --- | --- | --- |
-| `GET /api/health` | – | The selected models (`selected`), whether each is installed and ready, and whether each OCR engine can run on this CPU |
-| `POST /api/ocr` | `image`, `back` (optional), `expected` (optional JSON of correct field values) | `engines` (each done, skipped or error, with its fields, raw text, boxes, card image, photo, signature, metrics), `best` readings, chosen `fields`, the `nidRead` check |
+| `GET /api/health` | – | The selected models (`selected`, with the default OCR engines), whether each is installed and ready, every OCR engine offered and whether it can run on this CPU |
+| `POST /api/ocr` | `image`, `back` (optional), `expected` (optional JSON of correct field values), `engines` (optional OCR engine ids, comma-separated; default `OCR_ENGINES`) | `engines` (each done, skipped or error, with its fields, raw text, boxes, card image, photo, signature, metrics), `best` readings, chosen `fields`, the `nidRead` check |
+| `POST /api/document` | `type` (`etin`, `bank` or `income`), `pages` (repeated, 1 to `Upload:MaxPages`, default 5), `nid` (optional JSON of the NID's `nameEn`, `nameBn`), `engines` (as above) | `engines` (each with its fields, pages, raw text, boxes, metrics), `best` readings, chosen `fields`, the `documentRead` and `nameMatch` checks |
 | `POST /api/face` | `idImage`, `selfie` (either or both), `samePerson` (optional) | `detection`, `matching`, `passive` results, `bestDetector`, `bestMatcher`, the `faceMatch` and `realPicture` checks |
 | `POST /api/liveness` | `frames` (repeated), `steps`, `cameraLive` (optional) | each library's steps, `best`, the `livePerson` check |
 

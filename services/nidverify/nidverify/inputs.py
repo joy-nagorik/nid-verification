@@ -13,6 +13,8 @@ from .config import InputError
 
 MAX_FILE_MB = int(os.getenv("NIDVERIFY_MAX_FILE_MB", "15"))
 MAX_MEGAPIXELS = int(os.getenv("NIDVERIFY_MAX_MEGAPIXELS", "50"))
+# Pages of one document (document command). The API has its own, lower limit (Upload:MaxPages); this one backs it up.
+MAX_PAGES = int(os.getenv("NIDVERIFY_MAX_PAGES", "10"))
 # Room for both sides of a card in one image, side by side, at full detail.
 MAX_WORKING_DIMENSION = 4000
 

@@ -15,7 +15,7 @@ import base64
 import io
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from PIL import Image
@@ -188,6 +188,23 @@ class Improved:
     warnings: list[str]
 
 
+def as_is(check: Improved | None, side: str, engine_name: str) -> Improved | None:
+    """The quality check without its enlarged image, for an engine that does not take upscaled cards."""
+    if check is None or check.larger is None or check.quality is None:
+        return check
+    before = check.quality.before
+    quality = replace(
+        check.quality,
+        after=None,
+        scale=1,
+        model=None,
+        reason=f"{before.width} px wide; not enlarged, because {engine_name} reads the image as it is.",
+    )
+    # The width warning was left out because the enlargement reported the size; without it, it applies again.
+    small = [f"{side[0].upper()}{side[1:]}: {issue}" for issue in before.issues if " px wide" in issue]
+    return Improved(quality, None, check.warnings + small)
+
+
 def quality_of(data: dict[str, Any]) -> ImageQuality:
     return ImageQuality(
         data["width"], data["height"], data["sharpness"], data["brightness"], data["contrast"], list(data["issues"])
@@ -251,7 +268,7 @@ def read(engine: OcrEngine, items: list[dict[str, Any]]) -> dict[str, Any]:
     """Runs the engine on every image in one go: one process, so the model loads once."""
     if engine.folder is None:
         return tesseract.recognize(items)
-    return workers.call(engine.folder, {"command": "ocr", "images": items}, engine.name)
+    return workers.call(engine.folder, {"command": "ocr", "images": items}, engine.name, env=engine.worker_env)
 
 
 def lines_of(result: dict[str, Any]) -> list[OcrLine]:
@@ -306,6 +323,8 @@ def extract(
     # Quality: each side was checked, and enlarged if it was too small for OCR.
     front_check = improved.get(("front", engine.card_width))
     back_check = improved.get(("back", engine.card_width)) if back is not None else None
+    if not engine.upscale:
+        front_check, back_check = as_is(front_check, "front", engine.name), as_is(back_check, "back", engine.name)
     for check in (front_check, back_check):
         if check is not None:
             warnings.extend(check.warnings)

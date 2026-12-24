@@ -192,3 +192,33 @@ def test_unknown_command_runs_as_a_process_with_clean_stdout():
 
     assert done.returncode == 2, done.stderr
     assert json.loads(done.stdout) == {"error": "Unknown command 'nope'. Use health, download or ocr."}
+
+
+@pytest.mark.parametrize(
+    ("model", "revision"),
+    [
+        (None, "89644892e4d85e24eaac8bacfd4f463576704203"),
+        ("Qwen/Qwen3-VL-4B-Instruct", "ebb281ec70b05090aa6165b016eac8ec08e71b17"),
+    ],
+)
+def test_the_chosen_model_gets_its_pinned_revision(monkeypatch, model, revision):
+    monkeypatch.setattr(cli, "_engine", None)
+    monkeypatch.delenv("QWEN3VL_REVISION", raising=False)
+    if model is None:
+        monkeypatch.delenv("QWEN3VL_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("QWEN3VL_MODEL", model)
+    ocr = cli.get_engine()
+    assert ocr.name == (model or cli.DEFAULT_MODEL).split("/")[-1]
+    assert ocr.version == revision[:7]
+    assert not ocr.loaded
+
+
+def test_a_model_without_a_pin_needs_a_revision(monkeypatch):
+    monkeypatch.setattr(cli, "_engine", None)
+    monkeypatch.setenv("QWEN3VL_MODEL", "Qwen/Qwen3-VL-8B-Instruct")
+    monkeypatch.delenv("QWEN3VL_REVISION", raising=False)
+    with pytest.raises(RuntimeError, match="No pinned revision"):
+        cli.get_engine()
+    monkeypatch.setenv("QWEN3VL_REVISION", "abcdef0123")
+    assert cli.get_engine().version == "abcdef0"

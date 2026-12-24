@@ -14,7 +14,7 @@ dependencies conflict (different torch and transformers versions), so each folde
 | [ocr-easyocr](ocr-easyocr/README.md) | OCR worker | EasyOCR |
 | [ocr-paddleocr-vl](ocr-paddleocr-vl/README.md) | OCR worker, vision-language model | transformers |
 | [ocr-glm](ocr-glm/README.md) | OCR worker, vision-language model | transformers |
-| [ocr-qwen3vl](ocr-qwen3vl/README.md) | OCR worker, vision-language model (Qwen3-VL-2B) | transformers |
+| [ocr-qwen3vl](ocr-qwen3vl/README.md) | OCR worker, vision-language model (Qwen3-VL-2B for `qwen3-vl`, Qwen3-VL-4B for `qwen3-vl-4b`) | transformers |
 | [ocr-mineru](ocr-mineru/README.md) | OCR worker, document parser | MinerU |
 | [ocr-chandra](ocr-chandra/README.md) | OCR worker, vision-language model | chandra-ocr |
 | [face-engines](face-engines/README.md) | Face detection, comparison and liveness worker | FaceAiSharp's ONNX models, MediaPipe, YuNet, InsightFace, MiniFASNet |
@@ -28,12 +28,22 @@ uv sync
 .venv/bin/python -m nidverify ocr --engines tesseract,mineru --front card.jpg --back back.jpg
 .venv/bin/python -m nidverify face --detectors faceaisharp,yunet --matchers insightface --passive minifasnet \
     --id-image card.jpg --selfie me.jpg
-.venv/bin/python -m nidverify health --engines tesseract,mineru --detectors faceaisharp
+.venv/bin/python -m nidverify health --engines all --default-engines tesseract,orus --detectors faceaisharp
 echo '{"frames": [...], "steps": [...]}' | .venv/bin/python -m nidverify liveness --checkers faceaisharp
+.venv/bin/python -m nidverify document --type etin --engines tesseract,orus --page etin.png \
+    --nid '{"nameEn": "MD. SAMPLE PERSON"}'
+.venv/bin/python -m nidverify document --type bank --engines tesseract --page statement-1.png --page statement-2.png
 ```
 
-Without file options, `ocr` and `face` read a JSON request on stdin (images in base64): `{"front", "back",
-"expected"}` and `{"idImage", "selfie", "samePerson"}`. The answer is one JSON object on stdout; logs go to stderr.
+`document` reads a KYC document besides the NID, with the same OCR engines: `--type etin` (e-TIN certificate),
+`bank` (cheque or statement) or `income` (source of fund: salary certificate, pay slip, tax return and so on). It
+takes 1 to `NIDVERIFY_MAX_PAGES` pages, reads them all in one worker call per engine, parses the fields of that type
+(`document_parser.py`) and answers each engine's result, the `best` readings, the chosen `fields` and two checks:
+`documentRead` (the TIN, the account number, or the kind of document and an income amount) and `nameMatch` (the
+document's name against the NID's, when `--nid` gives it). For research: it does not prove a document is genuine.
+
+Without file options, `ocr`, `document` and `face` read a JSON request on stdin (images in base64): `{"front",
+"back", "expected"}`, `{"pages": [...], "nid": {"nameEn", "nameBn"}}` and `{"idImage", "selfie", "samePerson"}`. The answer is one JSON object on stdout; logs go to stderr.
 Exit code 2 means bad input, 1 a failure; both answer `{"error": "..."}`.
 
 | Module | Step |
@@ -44,14 +54,15 @@ Exit code 2 means bad input, 1 a failure; both answer `{"error": "..."}`.
 | `ocr_pipeline.py` | The OCR command: faces, sides, quality, each engine, best results |
 | `imaging.py`, `portrait.py`, `card_splitter.py` | Image preparation, photo and signature, both sides in one image |
 | `nid_parser.py` | NID fields and the back's address |
+| `document_pipeline.py`, `document_parser.py`, `document_checks.py` | The document command: pages, fields of the e-TIN certificate, bank cheque or statement and income document, and its checks |
 | `best_picker.py`, `verification.py` | Best reading per field, chosen values, ranks and verification checks |
 | `face_checks.py` | The face and liveness commands |
 | `tesseract.py` | Tesseract, through the `tesseract` command |
 | `health.py` | The health command |
 
 Settings (environment variables, also passed on from the API's `.env`): `NIDVERIFY_ENGINES_DIR` (default: this
-folder), `NIDVERIFY_WORKER_TIMEOUT` (900 s), `NIDVERIFY_MACHINE_MEMORY_GB`, `NIDVERIFY_LOG_LEVEL`,
-`NIDVERIFY_MAX_FILE_MB` (15), `NIDVERIFY_MAX_MEGAPIXELS` (50), `TESSERACT_PATH`, `TESSERACT_TESSDATA_DIR`.
+folder), `NIDVERIFY_WORKER_TIMEOUT` (3300 s), `NIDVERIFY_ALLOW_GPU` (off: engines set to run on a GPU, such as Chandra with `CHANDRA_BACKEND=mlx`, are marked skipped), `NIDVERIFY_MACHINE_MEMORY_GB`, `NIDVERIFY_LOG_LEVEL`,
+`NIDVERIFY_MAX_FILE_MB` (15), `NIDVERIFY_MAX_MEGAPIXELS` (50), `NIDVERIFY_MAX_PAGES` (10, pages of one document), `TESSERACT_PATH`, `TESSERACT_TESSDATA_DIR`.
 
 ## Which engines are installed
 

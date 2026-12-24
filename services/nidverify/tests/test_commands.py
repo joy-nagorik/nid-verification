@@ -9,7 +9,7 @@ import json
 import pytest
 from PIL import Image
 
-from nidverify import cli, config, ocr_pipeline, tesseract, workers
+from nidverify import cli, config, health, ocr_pipeline, tesseract, workers
 
 CARD_LINES = [
     "Government of the People's Republic of Bangladesh",
@@ -32,7 +32,7 @@ class FakeWorkers:
         self.requests: list[tuple[str, dict]] = []
         self.ocr_fails = ocr_fails
 
-    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None) -> dict:
+    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=()) -> dict:
         self.requests.append((folder, request))
         if folder == config.FACE_FOLDER:
             if request["command"] == "health":
@@ -184,6 +184,56 @@ def test_health_reports_the_selected_models(monkeypatch, capsys, fake):
     assert answer["ok"] is True
 
 
+def test_health_offers_every_engine_and_ticks_the_defaults(monkeypatch, capsys, fake):
+    # Every engine but MinerU is missing: that is reported, but only a missing default makes the check fail.
+    monkeypatch.setattr(
+        "nidverify.health.ocr_skip_reason",
+        lambda engine: None if engine.id in ("mineru", "tesseract") else f"{engine.name} is not installed.",
+    )
+    monkeypatch.setattr("nidverify.tesseract.health", lambda: {"ok": True, "engine": {"version": "5"}})
+    code, answer = run(monkeypatch, capsys, ["health", "--engines=all", "--default-engines=tesseract,mineru",
+                                             "--detectors=", "--matchers=", "--passive=", "--checkers="], None)
+    assert code == 0
+    assert [e["id"] for e in answer["ocr"]] == list(config.OCR_ENGINES)
+    assert answer["selected"]["ocr"] == ["tesseract", "mineru"]
+    assert answer["ok"] is True
+    code, answer = run(monkeypatch, capsys, ["health", "--engines=all", "--default-engines=orus",
+                                             "--detectors=", "--matchers=", "--passive=", "--checkers="], None)
+    assert answer["ok"] is False
+
+
+def test_all_selects_every_ocr_engine_and_unknown_ids_are_refused():
+    assert [e.id for e in config.select_ocr("all")] == list(config.OCR_ENGINES)
+    assert [e.id for e in config.select_ocr("Orus, tesseract,orus")] == ["orus", "tesseract"]
+    with pytest.raises(config.InputError, match="Unknown OCR engine 'nope'"):
+        config.select_ocr("tesseract,nope")
+
+
+def test_chandra_on_the_apple_gpu_needs_less_memory(monkeypatch):
+    chandra = config.OCR_ENGINES["chandra"]
+    monkeypatch.setattr(config, "worker_python", lambda folder: config.ENGINES_DIR)  # installed
+    monkeypatch.setenv("NIDVERIFY_MACHINE_MEMORY_GB", "16")
+    monkeypatch.delenv("CHANDRA_BACKEND", raising=False)
+    assert not chandra.on_gpu
+    assert config.ocr_skip_reason(chandra) == (
+        "Chandra OCR needs about 24 GB of memory on a CPU; this computer has 16.0 GB."
+    )
+    monkeypatch.setenv("CHANDRA_BACKEND", "MLX")
+    assert chandra.on_gpu and chandra.memory_gb == 10
+    assert config.ocr_skip_reason(chandra) is None
+
+
+@pytest.mark.parametrize(("allow", "runnable"), [("", False), ("true", True)])
+def test_gpu_engines_run_only_when_allowed(monkeypatch, allow, runnable):
+    monkeypatch.setenv("NIDVERIFY_ALLOW_GPU", allow)
+    monkeypatch.setattr("nidverify.health.ocr_skip_reason", lambda engine: None)
+    answer = {"ok": True, "engine": {"version": "1", "model": "m", "languages": ["bn"], "device": "mps"}}
+    monkeypatch.setattr(workers, "call", lambda *args, **kwargs: answer)
+    state = health.ocr_health(config.OCR_ENGINES["chandra"])
+    assert state.available and state.runnable is runnable
+    assert (state.skip_reason is None) is runnable
+
+
 def test_tesseract_rows_become_lines_in_reading_order():
     header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
     rows = [
@@ -203,3 +253,46 @@ def test_tesseract_rows_become_lines_in_reading_order():
 def test_tesseract_language_codes():
     assert tesseract.to_tesseract("bn,en") == "ben+eng"
     assert tesseract.to_api("ben") == "bn"
+
+
+class EnlargingWorkers(FakeWorkers):
+    """The quality worker enlarges every side 2×, into a red picture that is easy to tell apart."""
+
+    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=()) -> dict:
+        if folder != config.QUALITY_FOLDER or request["command"] != "enhance":
+            return super().__call__(folder, request, name, timeout, env)
+        self.requests.append((folder, request))
+        buffer = io.BytesIO()
+        Image.new("RGB", (1600, 1012), (255, 0, 0)).save(buffer, format="PNG")
+        before = {"width": 800, "height": 506, "sharpness": 300.0, "brightness": 200.0, "contrast": 40.0,
+                  "issues": ["800 px wide; text recognition is more reliable at 1000 px or more."]}
+        after = {**before, "width": 1600, "height": 1012, "issues": []}
+        return {"results": [{"id": i["id"], "before": before, "after": after, "scale": 2, "model": "fsrcnn",
+                             "reason": "800 px wide is below 1000 px; enlarged 2× to 1600 px.",
+                             "image": base64.b64encode(buffer.getvalue()).decode(), "elapsedMs": 5}
+                            for i in request["images"]]}
+
+
+def test_qwen_reads_the_card_without_upscaling(monkeypatch, capsys):
+    worker = EnlargingWorkers()
+    monkeypatch.setattr(workers, "call", worker)
+    monkeypatch.setattr(ocr_pipeline, "ocr_skip_reason", lambda engine: None)
+
+    code, answer = run(monkeypatch, capsys, ["ocr", "--engines=paddleocr-vl,qwen3-vl-4b"], {"front": card_b64(800, 506)})
+
+    assert code == 0
+    sent = {folder: request for folder, request in worker.requests if request.get("command") == "ocr"}
+    colour = lambda request: Image.open(io.BytesIO(base64.b64decode(request["images"][0]["data"]))).getpixel((600, 5))  # noqa: E731
+    assert colour(sent["ocr-paddleocr-vl"]) == (255, 0, 0)  # the enlarged card
+    assert colour(sent["ocr-qwen3vl"]) != (255, 0, 0)  # the card as it was, only resized
+    paddle, qwen = (e["result"] for e in answer["engines"])
+    assert paddle["quality"]["front"]["scale"] == 2
+    assert qwen["quality"]["front"]["scale"] == 1
+    assert qwen["quality"]["front"]["after"] is None
+    assert "not enlarged" in qwen["quality"]["front"]["reason"]
+    assert any("800 px wide" in w for w in qwen["warnings"])
+    assert not any("800 px wide" in w for w in paddle["warnings"])
+
+
+def test_only_the_qwen_engines_skip_upscaling():
+    assert {e.id for e in config.OCR_ENGINES.values() if not e.upscale} == {"qwen3-vl", "qwen3-vl-4b"}

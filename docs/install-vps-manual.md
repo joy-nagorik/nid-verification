@@ -413,7 +413,7 @@ Environment=HOME=/var/lib/nidverify
 Environment=DOTNET_ROOT=/usr/local/share/dotnet
 Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
 Environment=ASPNETCORE_ENVIRONMENT=Production
-Environment=PYTHON_TIMEOUT_SECONDS=900
+Environment=PYTHON_TIMEOUT_SECONDS=3600
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=NIDVERIFY_MACHINE_MEMORY_GB=3
 Environment=HF_HUB_DISABLE_TELEMETRY=1

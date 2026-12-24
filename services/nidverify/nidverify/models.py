@@ -460,3 +460,43 @@ class HealthResponse:
     quality: QualityServiceHealth
     # The models the API's .env selects, by task.
     selected: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------- documents (e-TIN, bank, income)
+
+
+@dataclass(frozen=True)
+class DocumentPage:
+    """One page as an engine read it: the image it was given, its text, and the page's quality check."""
+
+    image: CardImage
+    raw_text: str
+    lines: list[TextLine]
+    quality: SideQuality | None
+
+
+@dataclass(frozen=True)
+class DocumentExtraction:
+    engine: EngineRef
+    document_type: str
+    fields: list[NidField]
+    pages: list[DocumentPage]
+    # The document type's phrases found in the text: evidence that the pages are that document.
+    recognized: list[str]
+    warnings: list[str]
+    elapsed_ms: int
+    ocr_elapsed_ms: int
+    memory: MemoryUsage
+    load_ms: int = 0
+
+
+@dataclass(frozen=True)
+class DocumentResponse:
+    document_type: str
+    title: str
+    engines: list[ModelRun[DocumentExtraction]]
+    best: BestResult
+    fields: list[ChosenField]
+    document_read: VerificationCheck
+    name_match: VerificationCheck
+    elapsed_ms: int

@@ -72,7 +72,7 @@ public sealed class EnvFileTests
         var models = ModelOptions.From(config);
 
         Assert.Equal(Path.GetFullPath("/srv/app/services/nidverify"), python.PackageDir);
-        Assert.Equal(900, python.TimeoutSeconds);
+        Assert.Equal(3600, python.TimeoutSeconds);
         Assert.Equal(1, python.MaxConcurrent);
         Assert.Equal("mineru", models.OcrEngines);
         Assert.Equal("fsrcnn", models.Upscaler);

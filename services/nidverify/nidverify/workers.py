@@ -15,7 +15,7 @@ from .config import ENGINES_DIR, worker_python
 
 log = logging.getLogger(__name__)
 
-TIMEOUT_SECONDS = int(os.getenv("NIDVERIFY_WORKER_TIMEOUT", "900"))
+TIMEOUT_SECONDS = int(os.getenv("NIDVERIFY_WORKER_TIMEOUT", "3300"))
 
 
 class WorkerError(Exception):
@@ -26,13 +26,19 @@ class WorkerError(Exception):
         self.input_error = input_error
 
 
-def call(folder: str, request: dict[str, Any], name: str, timeout: int | None = None) -> dict[str, Any]:
-    """Sends the request to the worker in services/<folder> and returns its answer."""
+def call(
+    folder: str,
+    request: dict[str, Any],
+    name: str,
+    timeout: int | None = None,
+    env: tuple[tuple[str, str], ...] = (),
+) -> dict[str, Any]:
+    """Sends the request to the worker in services/<folder> and returns its answer. env: added to its environment."""
     python = worker_python(folder)
     if not python.exists():
         raise WorkerError(f"{name} is not installed: run 'uv sync' in services/{folder}.")
 
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    environment = {**os.environ, **dict(env), "PYTHONUNBUFFERED": "1"}
     try:
         done = subprocess.run(
             [str(python), "-m", "app.cli"],
@@ -40,7 +46,7 @@ def call(folder: str, request: dict[str, Any], name: str, timeout: int | None = 
             input=json.dumps(request).encode(),
             capture_output=True,
             timeout=timeout or TIMEOUT_SECONDS,
-            env=env,
+            env=environment,
             check=False,
         )
     except subprocess.TimeoutExpired as error:

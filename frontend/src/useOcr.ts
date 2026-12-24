@@ -14,7 +14,7 @@ export type EngineRun = {
 const NO_BEST: Best = { fields: {}, engine: null, counts: {} }
 
 /**
- * Has the API read the card with the engines its .env selects and shows its answer: every engine's result, the best
+ * Has the API read the card with the chosen engines and shows its answer: every engine's result, the best
  * readings and whether the NID was read. Correct values go with the request and decide the best readings.
  */
 export function useOcr() {
@@ -45,7 +45,7 @@ export function useOcr() {
       setPending(engines)
       setRunning(true)
       try {
-        const answer = await runOcr(front, back, expected, controller.signal)
+        const answer = await runOcr(front, back, engines, expected, controller.signal)
         if (controller.signal.aborted) return
         setResponse(answer)
         setSent(expected)
@@ -74,6 +74,8 @@ export function useOcr() {
   }
 
   return {
+    /** The engines of the running or last request, in order; empty before the first. */
+    ids: pending.length > 0 ? pending : (response?.engines.map((e) => e.id) ?? []),
     runOf,
     best: response?.best ?? NO_BEST,
     fields: response?.fields ?? [],

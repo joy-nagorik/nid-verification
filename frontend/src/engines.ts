@@ -45,7 +45,7 @@ export const LIVENESS_STEPS: Record<LivenessStep, { label: string; instruction: 
   turn_right: { label: 'Turn right', instruction: 'Turn your head to your right, then back' },
 }
 
-/** Names of the OCR engines. The API's .env chooses which run, and in which order. */
+/** Names of the OCR engines. The page chooses which run, from those the API offers; they run in the API's order. */
 export const OCR_ENGINES: { id: OcrEngineId; name: string }[] = [
   { id: 'jonaki', name: 'Jonaki 3' },
   { id: 'orus', name: 'Orus OCR' },
@@ -54,6 +54,7 @@ export const OCR_ENGINES: { id: OcrEngineId; name: string }[] = [
   { id: 'easyocr', name: 'EasyOCR' },
   { id: 'glm-ocr', name: 'GLM-OCR' },
   { id: 'qwen3-vl', name: 'Qwen3-VL-2B' },
+  { id: 'qwen3-vl-4b', name: 'Qwen3-VL-4B' },
   { id: 'mineru', name: 'MinerU' },
   { id: 'chandra', name: 'Chandra OCR' },
 ]

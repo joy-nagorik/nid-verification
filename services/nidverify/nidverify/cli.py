@@ -1,7 +1,8 @@
-"""Command line: python -m nidverify <ocr | face | liveness | health> [model options] < request.json
+"""Command line: python -m nidverify <ocr | document | face | liveness | health> [model options] < request.json
 
 The models come from the options (the NID API passes them from its .env). The images come as JSON on stdin, or,
-for ocr and face, as file paths. The answer is one JSON object on stdout; logs go to stderr.
+for ocr, document and face, as file paths. The document command reads an e-TIN certificate, a bank cheque or
+statement, or a source-of-fund / income document, with the same OCR engines as the NID. The answer is one JSON object on stdout; logs go to stderr.
 
 Exit codes: 0 done; 2 bad input ({"error": ...}); 1 failure ({"error": ...}).
 """
@@ -17,9 +18,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import config, face_checks, health, ocr_pipeline
+from . import config, document_parser, document_pipeline, face_checks, health, ocr_pipeline
 from .config import InputError
-from .inputs import check_size, decode_base64, load_card
+from .inputs import MAX_PAGES, check_size, decode_base64, load_card
 from .models import to_json
 
 log = logging.getLogger("nidverify")
@@ -36,6 +37,19 @@ def parser() -> argparse.ArgumentParser:
     ocr.add_argument("--back", type=Path, help="Back image file (optional).")
     ocr.add_argument("--expected", help="Correct field values as a JSON object (optional).")
 
+    document = commands.add_parser(
+        "document", help="Read an e-TIN certificate, bank cheque or statement, or income document, page by page."
+    )
+    document.add_argument(
+        "--type", required=True, help=f"The document: {', '.join(document_parser.DOCUMENT_TYPES)}."
+    )
+    document.add_argument("--engines", required=True, help="OCR engine ids, comma-separated, run in this order.")
+    document.add_argument("--upscaler", default="fsrcnn", help=f"One of {', '.join(config.UPSCALERS)}.")
+    document.add_argument(
+        "--page", type=Path, action="append", help="A page image file; repeat it for more pages, in order."
+    )
+    document.add_argument("--nid", help="The NID's names as a JSON object (nameEn, nameBn), to compare (optional).")
+
     face = commands.add_parser("face", help="Detect faces, compare the NID photo with a selfie, check liveness.")
     face.add_argument("--detectors", default="", help="Face detector ids, comma-separated.")
     face.add_argument("--matchers", default="", help="Face matcher ids, comma-separated.")
@@ -48,7 +62,10 @@ def parser() -> argparse.ArgumentParser:
     live.add_argument("--checkers", required=True, help="Active liveness engine ids, comma-separated.")
 
     status = commands.add_parser("health", help="Whether each selected engine is installed and ready.")
-    status.add_argument("--engines", default="", help="OCR engine ids.")
+    status.add_argument("--engines", default="", help="OCR engine ids the web app may choose from, or 'all'.")
+    status.add_argument(
+        "--default-engines", default=None, help="OCR engine ids ticked at first (default: --engines)."
+    )
     status.add_argument("--upscaler", default="fsrcnn")
     status.add_argument("--detectors", default="")
     status.add_argument("--matchers", default="")
@@ -81,7 +98,7 @@ def read_file(path: Path | None, name: str) -> bytes | None:
     return raw
 
 
-def parse_expected(value: Any) -> dict[str, str]:
+def parse_expected(value: Any, name: str = "expected") -> dict[str, str]:
     """Correct values as an object of field key to value; empty values are left out."""
     if value in (None, ""):
         return {}
@@ -89,9 +106,9 @@ def parse_expected(value: Any) -> dict[str, str]:
         try:
             value = json.loads(value)
         except json.JSONDecodeError as error:
-            raise InputError("'expected' must be a JSON object of field values.") from error
+            raise InputError(f"'{name}' must be a JSON object of field values.") from error
     if not isinstance(value, dict):
-        raise InputError("'expected' must be a JSON object of field values.")
+        raise InputError(f"'{name}' must be a JSON object of field values.")
     return {str(k): str(v) for k, v in value.items() if v is not None and str(v).strip()}
 
 
@@ -129,6 +146,9 @@ def run(args: argparse.Namespace) -> Any:
         back_card = load_card(back, "NID back image") if back is not None else None
         return ocr_pipeline.run(card, back_card, engines, upscaler, parse_expected(expected))
 
+    if args.command == "document":
+        return run_document(args)
+
     if args.command == "face":
         detectors = config.select_face(args.detectors, "detect")
         matchers = config.select_face(args.matchers, "match")
@@ -159,14 +179,43 @@ def run(args: argparse.Namespace) -> Any:
             [f for f in decoded if f is not None], steps, checkers, optional_bool(request.get("cameraLive"), "cameraLive")
         )
 
+    offered = config.select_ocr(args.engines) if args.engines else []
+    defaults = offered if args.default_engines is None else config.select_ocr(args.default_engines)
     return health.check(
-        config.select_ocr(args.engines) if args.engines else [],
+        offered,
+        defaults,
         config.select_upscaler(args.upscaler),
         config.select_face(args.detectors, "detect"),
         config.select_face(args.matchers, "match"),
         one_face(args.passive, "passive"),
         config.select_face(args.checkers, "active"),
     )
+
+
+def run_document(args: argparse.Namespace) -> Any:
+    document = document_parser.select(args.type)
+    engines = config.select_ocr(args.engines)
+    upscaler = config.select_upscaler(args.upscaler)
+    if args.page:
+        raws: list[bytes | None] = [read_file(path, f"page {n} image") for n, path in enumerate(args.page, 1)]
+        nid = args.nid
+    else:
+        request = read_request()
+        pages = request.get("pages")
+        if not isinstance(pages, list):
+            raise InputError("'pages' must be a list of base64 images, one per page.")
+        if len(pages) > MAX_PAGES:
+            raise InputError(f"Send at most {MAX_PAGES} pages.")
+        raws = [decode_base64(page, f"page {n} image") for n, page in enumerate(pages, 1)]
+        nid = request.get("nid")
+    if not raws:
+        raise InputError("Send at least one page of the document.")
+    if len(raws) > MAX_PAGES:
+        raise InputError(f"Send at most {MAX_PAGES} pages.")
+    if any(raw is None for raw in raws):
+        raise InputError("A page image is empty.")
+    images = [load_card(raw, f"page {n}") for n, raw in enumerate(raws, 1) if raw is not None]
+    return document_pipeline.run(document, images, engines, upscaler, parse_expected(nid, "nid"))
 
 
 def main(argv: list[str] | None = None) -> int:

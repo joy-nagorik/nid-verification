@@ -25,7 +25,7 @@ public sealed class PythonOptions
             PackageDir = Path.GetFullPath(dir, contentRoot),
             Executable = Value(config, "PYTHON_EXECUTABLE",
                 OperatingSystem.IsWindows() ? @".venv\Scripts\python.exe" : ".venv/bin/python"),
-            TimeoutSeconds = Number(config, "PYTHON_TIMEOUT_SECONDS", 900),
+            TimeoutSeconds = Number(config, "PYTHON_TIMEOUT_SECONDS", 3600),
             MaxConcurrent = Math.Max(1, Number(config, "PYTHON_MAX_CONCURRENT", 1)),
         };
     }
@@ -37,11 +37,18 @@ public sealed class PythonOptions
         int.TryParse(config[key], out var value) && value > 0 ? value : fallback;
 }
 
-/// <summary>The models each request runs. From the .env file; clients do not choose them.</summary>
+/// <summary>
+/// The models each request runs. From the .env file; clients choose only the OCR engines, from those offered.
+/// </summary>
 public sealed class ModelOptions
 {
-    /// <summary>OCR engine ids, comma-separated, run in this order.</summary>
+    /// <summary>
+    /// OCR engine ids, comma-separated, run in this order when a request names none; the web app ticks them at first.
+    /// </summary>
     public required string OcrEngines { get; init; }
+
+    /// <summary>The OCR engine ids a request may choose from, comma-separated, or "all" for every engine.</summary>
+    public required string OcrEnginesOffered { get; init; }
 
     /// <summary>How small card images are enlarged before OCR: fsrcnn, edsr, lanczos or off.</summary>
     public required string Upscaler { get; init; }
@@ -57,7 +64,8 @@ public sealed class ModelOptions
 
     public static ModelOptions From(IConfiguration config) => new()
     {
-        OcrEngines = PythonOptions.Value(config, "OCR_ENGINES", "jonaki,orus"),
+        OcrEngines = PythonOptions.Value(config, "OCR_ENGINES", "tesseract,orus"),
+        OcrEnginesOffered = PythonOptions.Value(config, "OCR_ENGINES_OFFERED", "all"),
         Upscaler = PythonOptions.Value(config, "IMAGE_UPSCALER", "fsrcnn"),
         // An empty value turns that task off, so these keep an empty string.
         FaceDetectors = config["FACE_DETECTORS"]?.Trim() ?? "faceaisharp",
@@ -72,4 +80,7 @@ public sealed class UploadOptions
     public const string Section = "Upload";
 
     public int MaxFileSizeMb { get; set; } = 15;
+
+    /// <summary>Pages of one document on the document route (a PDF's pages, or several photos).</summary>
+    public int MaxPages { get; set; } = 5;
 }

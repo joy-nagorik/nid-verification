@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { NidExtraction, NormalizedBox, SideQuality, TextLine } from '../api'
 import { seconds } from '../format'
 
-function Overlay({ box, kind, title }: { box: NormalizedBox; kind: string; title: string }) {
+export function Overlay({ box, kind, title }: { box: NormalizedBox; kind: string; title: string }) {
   return (
     <div
       className={`box ${kind}`}
@@ -17,13 +17,13 @@ function Overlay({ box, kind, title }: { box: NormalizedBox; kind: string; title
   )
 }
 
-function TextOverlay({ line }: { line: TextLine }) {
+export function TextOverlay({ line }: { line: TextLine }) {
   const title = line.confidence === null ? line.text : `${line.text} (${Math.round(line.confidence)}%)`
   return <Overlay box={line.box} kind="text" title={title} />
 }
 
 /** What the image quality service measured on one side, and what it did. */
-function QualityRow({ side, quality }: { side: string; quality: SideQuality }) {
+export function QualityRow({ side, quality }: { side: string; quality: SideQuality }) {
   const { before, after } = quality
   return (
     <tr>

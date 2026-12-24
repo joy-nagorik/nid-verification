@@ -31,7 +31,7 @@
 #
 # Settings (environment variables, put after sudo):
 #   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract jonaki orus easyocr paddleocr-vl
-#                      glm-ocr qwen3-vl mineru chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
+#                      glm-ocr qwen3-vl qwen3-vl-4b mineru chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
 #                      image-quality models are always installed. The API's .env chooses what each request runs.
@@ -44,7 +44,7 @@
 #                      (PaddleOCR-VL on an 8 GB server: 7G). Engines that need more are skipped; a request that goes
 #                      over is stopped, not other services.
 #   APP_USER           account that runs the API (default: nidverify, created if missing)
-#   ENGINE_TIMEOUT     seconds the API waits for one Python command (default: 900)
+#   ENGINE_TIMEOUT     seconds the API waits for one Python command (default: 3600)
 #   START_TIMEOUT      seconds to wait for the API and its engines to report ready (default: 900)
 #   HF_TOKEN           a Hugging Face token, for models that are gated: Jonaki 3 (jonaki) is. Ask for access on the
 #                      model's page (huggingface.co/islamsidratul/jonaki-bangla-ocr-v3) with that account first. Only
@@ -62,7 +62,7 @@ API_PORT="${API_PORT:-5198}"
 MEMORY_MAX_GIVEN="${MEMORY_MAX:+1}"
 MEMORY_MAX="${MEMORY_MAX:-75%}"
 APP_USER="${APP_USER:-nidverify}"
-ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-900}"
+ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-3600}"
 START_TIMEOUT="${START_TIMEOUT:-900}"
 ASSUME_YES="${ASSUME_YES:-0}"
 # Set when the service is started at the end, so the health check knows whether to wait for it.
@@ -102,6 +102,7 @@ PYTHON_FOLDERS=(
   paddleocr-vl:ocr-paddleocr-vl
   glm-ocr:ocr-glm
   qwen3-vl:ocr-qwen3vl
+  qwen3-vl-4b:ocr-qwen3vl
   mineru:ocr-mineru
   chandra:ocr-chandra
   face-engines:face-engines
@@ -218,6 +219,7 @@ preflight() {
   skipped paddleocr-vl || disk=$((disk + 4))
   skipped glm-ocr || disk=$((disk + 5))
   skipped qwen3-vl || disk=$((disk + 6))
+  skipped qwen3-vl-4b || disk=$((disk + 10))
   skipped mineru || disk=$((disk + 5))
   skipped chandra || disk=$((disk + 13))
   disk_gb=$(($(df -Pk "$ROOT" | awk 'NR==2 {print $4}') / 1024 / 1024))
@@ -234,6 +236,7 @@ preflight() {
       paddleocr-vl) ((need < 7)) && need=7 ;;
       glm-ocr) ((need < 8)) && need=8 ;;
       qwen3-vl) ((need < 6)) && need=6 ;;
+      qwen3-vl-4b) ((need < 11)) && need=11 ;;
       mineru) ((need < 5)) && need=5 ;;
       chandra) ((need < 24)) && need=24 ;;
     esac
@@ -470,20 +473,24 @@ install_python_service() {
 }
 
 install_python() {
-  local entry name folder
+  local entry name folder installed=" "
   for entry in "${PYTHON_FOLDERS[@]}"; do
     IFS=: read -r name folder <<<"$entry"
     skipped "$name" && continue
+    # qwen3-vl and qwen3-vl-4b share one folder: install it once.
+    [[ $installed == *" $folder "* ]] && continue
+    installed="$installed$folder "
     step "Installing Python packages: $name"
     ask "Install the Python packages of $name into services/$folder/.venv (CPU PyTorch; can be several GB)?" || continue
     install_python_service "$folder"
   done
 }
 
-# Asks an engine worker to download its model files: one JSON request on stdin, the answer on stdout.
+# Asks an engine worker to download its model files: one JSON request on stdin, the answer on stdout. Any further
+# arguments are NAME=value settings for the worker (engine_env).
 download() {
   local folder="$1" answer
-  answer="$(cd "$ROOT/services/$folder" && echo '{"command": "download"}' | run_as .venv/bin/python -m app.cli)" || {
+  answer="$(cd "$ROOT/services/$folder" && echo '{"command": "download"}' | run_as env "${@:2}" .venv/bin/python -m app.cli)" || {
     echo "$answer" >&2
     return 1
   }
@@ -493,7 +500,7 @@ download() {
 # Whether an engine worker has its model files already (its health command, which never uses the network).
 models_present() {
   local answer
-  answer="$(cd "$ROOT/services/$1" && echo '{"command": "health"}' | run_as .venv/bin/python -m app.cli 2>/dev/null)" ||
+  answer="$(cd "$ROOT/services/$1" && echo '{"command": "health"}' | run_as env "${@:2}" .venv/bin/python -m app.cli 2>/dev/null)" ||
     return 1
   [[ $answer == *'"ok": true'* ]]
 }
@@ -528,7 +535,8 @@ download_models() {
     fi
     ask "Download the $name models into services/$folder/models (several GB for the large models; files already there are kept)?" ||
       continue
-    retry download "$folder"
+    # shellcheck disable=SC2046 # engine_env gives NAME=value words; it selects the model of a shared folder
+    retry download "$folder" $(engine_env "$name")
   done
 }
 
