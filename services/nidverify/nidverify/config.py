@@ -6,6 +6,7 @@ The caller (the NID API, from its .env) chooses the models; this module only che
 from __future__ import annotations
 
 import os
+import platform
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,6 +71,8 @@ class OcrEngine:
     # Keep its worker running with the model loaded between requests (workers.py). The value is the prefix of the
     # environment variables that configure the worker: a worker started with other values is replaced.
     warm: str | None = None
+    # Runs only on an Apple Silicon Mac (MLX).
+    apple_silicon: bool = False
 
     @property
     def on_gpu(self) -> bool:
@@ -190,6 +193,27 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             first_pass_best=True,
             warm="QWEN3VL_",
         ),
+        # The 4B model again, as 8-bit MLX weights (ocr-qwen3vl/app/engine_mlx.py): about 5 GB instead of 9, and
+        # faster, on an Apple Silicon Mac only. The same plan as qwen3-vl-4b.
+        OcrEngine(
+            "qwen3-vl-4b-mlx",
+            "Qwen3-VL-4B MLX",
+            1200,
+            (
+                PassPlan("fields", "fields", "bn,en", task="nid-front"),
+                PassPlan("card", "color", "bn,en", task="nid-front"),
+            ),
+            folder="ocr-qwen3vl",
+            min_memory_gb=8,
+            worker_env=(("QWEN3VL_MODEL", "mlx-community/Qwen3-VL-4B-Instruct-8bit"),),
+            upscale=False,
+            back=(PassPlan("address", "color", "bn,en", task="nid-back"),),
+            pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
+            review_below=95,
+            first_pass_best=True,
+            warm="QWEN3VL_",
+            apple_silicon=True,
+        ),
         # MinerU finds the layout itself.
         OcrEngine("mineru", "MinerU", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-mineru", min_memory_gb=5),
         # One pass only: the model is large and slow. On an Apple GPU (CHANDRA_BACKEND=mlx) it is an 8-bit
@@ -304,6 +328,8 @@ def gpu_allowed() -> bool:
 
 def ocr_skip_reason(engine: OcrEngine) -> str | None:
     """Why this computer cannot run the engine where it is set to run, or None if it can."""
+    if engine.apple_silicon and not (sys.platform == "darwin" and platform.machine() == "arm64"):
+        return f"{engine.name} runs only on an Apple Silicon Mac (MLX)."
     if engine.folder is not None and not worker_python(engine.folder).exists():
         return f"{engine.name} is not installed: run 'uv sync' in services/{engine.folder}."
     memory = machine_memory_gb()

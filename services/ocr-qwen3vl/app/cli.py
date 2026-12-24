@@ -33,13 +33,16 @@ import time
 import traceback
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, NamedTuple, TextIO
+from typing import TYPE_CHECKING, Any, NamedTuple, TextIO
 
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
 from PIL import Image, ImageOps
 
 from .engine import PROMPTS, OcrEngine
+
+if TYPE_CHECKING:
+    from .engine_mlx import MlxOcrEngine
 from .memory import MemorySampler
 from .schemas import EngineInfo, Health, ImageResult, Line, MemoryUsage, OcrRun
 
@@ -58,7 +61,11 @@ DEFAULT_MODEL = "Qwen/Qwen3-VL-2B-Instruct"
 REVISIONS = {
     "Qwen/Qwen3-VL-2B-Instruct": "89644892e4d85e24eaac8bacfd4f463576704203",
     "Qwen/Qwen3-VL-4B-Instruct": "ebb281ec70b05090aa6165b016eac8ec08e71b17",
+    # 8-bit MLX weights of the 4B model (Apple Silicon only): read by engine_mlx.MlxOcrEngine.
+    "mlx-community/Qwen3-VL-4B-Instruct-8bit": "0943db6e15185b86be368d3cf0704aec740b142b",
 }
+# A model from this organisation is MLX weights, run with mlx-vlm instead of transformers.
+MLX_PREFIX = "mlx-community/"
 
 
 class InputError(Exception):
@@ -71,12 +78,12 @@ class Item(NamedTuple):
     task: str
 
 
-_engine: OcrEngine | None = None
+_engine: "OcrEngine | MlxOcrEngine | None" = None
 # A warm worker loads the model before its first request; that request reports the time (serve).
 _startup_load_ms = 0
 
 
-def get_engine() -> OcrEngine:
+def get_engine() -> "OcrEngine | MlxOcrEngine":
     """Creating the engine does not load the model."""
     global _engine
     if _engine is None:
@@ -86,6 +93,16 @@ def get_engine() -> OcrEngine:
             raise RuntimeError(
                 f"No pinned revision for {model_id}. Set QWEN3VL_REVISION, or use one of: {', '.join(REVISIONS)}."
             )
+        if model_id.startswith(MLX_PREFIX):
+            from .engine_mlx import MlxOcrEngine
+
+            _engine = MlxOcrEngine(
+                model_id=model_id,
+                revision=revision,
+                model_dir=Path(os.getenv("QWEN3VL_MODEL_DIR", SERVICE_DIR / "models")),
+                max_new_tokens=int(os.getenv("QWEN3VL_MAX_TOKENS", "1024")),
+            )
+            return _engine
         _engine = OcrEngine(
             model_id=model_id,
             revision=revision,

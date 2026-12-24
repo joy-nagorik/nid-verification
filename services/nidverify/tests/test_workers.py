@@ -163,3 +163,13 @@ def test_warm_workers_can_be_turned_off(tmp_path, monkeypatch):
 def test_the_qwen_engines_are_kept_warm():
     assert config.OCR_ENGINES["qwen3-vl-4b"].warm == "QWEN3VL_"
     assert config.OCR_ENGINES["qwen3-vl"].warm == "QWEN3VL_"
+
+
+def test_the_mlx_engine_is_skipped_off_apple_silicon(monkeypatch):
+    import platform
+
+    engine = config.OCR_ENGINES["qwen3-vl-4b-mlx"]
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    assert config.ocr_skip_reason(engine) == "Qwen3-VL-4B MLX runs only on an Apple Silicon Mac (MLX)."
+    assert engine.warm == "QWEN3VL_"

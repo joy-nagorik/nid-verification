@@ -33,6 +33,16 @@ After the download no internet is needed. Tests: `uv run pytest` (they use a fak
 
 It runs in bfloat16 by default. The weights need about 4.5 GB of memory for 2B and 9 GB for 4B; float32 doubles that.
 
+On an Apple Silicon Mac the 4B model can also run on MLX from 8-bit weights (`app/engine_mlx.py`, with `mlx-vlm`):
+about 5 GB, and faster. It is chosen by the model name: `QWEN3VL_MODEL=mlx-community/Qwen3-VL-4B-Instruct-8bit`
+(5.1 GB to download, pinned like the others). The orchestrator offers it as the engine `qwen3-vl-4b-mlx`. `mlx-vlm` is
+installed only on Apple Silicon; elsewhere that engine is skipped. Its images are read one at a time, as mlx-vlm
+batches only images of the same size.
+
+```bash
+echo '{"command":"download"}' | QWEN3VL_MODEL=mlx-community/Qwen3-VL-4B-Instruct-8bit .venv/bin/python -m app.cli
+```
+
 ## Requests
 
 Keys are camelCase. Images are base64 (any format Pillow reads), without a `data:` prefix.
@@ -90,7 +100,7 @@ failure, also with `{"error": "..."}`.
 | --- | --- |
 | `QWEN3VL_DEVICE` | `cpu` (or `auto`: `cuda`, else `mps`, else `cpu`) |
 | `QWEN3VL_DTYPE` | `bfloat16` (or `float32`, `float16`) |
-| `QWEN3VL_MODEL` | `Qwen/Qwen3-VL-2B-Instruct` (or `Qwen/Qwen3-VL-4B-Instruct`) |
+| `QWEN3VL_MODEL` | `Qwen/Qwen3-VL-2B-Instruct` (or `Qwen/Qwen3-VL-4B-Instruct`, or `mlx-community/Qwen3-VL-4B-Instruct-8bit` for MLX) |
 | `QWEN3VL_REVISION` | the pinned commit of the chosen model (`REVISIONS` in `app/cli.py`); needed for any other model |
 | `QWEN3VL_MODEL_DIR` | `models/` in this folder |
 | `QWEN3VL_MAX_TOKENS` | `1024` |

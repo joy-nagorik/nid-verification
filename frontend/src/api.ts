@@ -28,6 +28,7 @@ export type OcrEngineId =
   | 'glm-ocr'
   | 'qwen3-vl'
   | 'qwen3-vl-4b'
+  | 'qwen3-vl-4b-mlx'
   | 'mineru'
   | 'chandra'
 

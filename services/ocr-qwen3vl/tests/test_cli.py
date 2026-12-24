@@ -290,3 +290,64 @@ def test_serve_answers_requests_on_a_socket_and_exits_when_idle(engine, tmp_path
     assert engine.calls[0] == "load"
     assert exit_codes == [0]
     assert not os.path.exists(path)
+
+
+class _Step:
+    """One step of mlx-vlm's stream_generate: a token, its log-probabilities, and the text it completed (if any)."""
+
+    def __init__(self, token, probability, text, finish_reason=None):
+        import math
+
+        self.token = token
+        self.logprobs = {token: _Item(math.log(probability))}
+        self.text = text
+        self.finish_reason = finish_reason
+
+
+class _Item:
+    def __init__(self, value):
+        self.value = value
+
+    def item(self):
+        return self.value
+
+
+def test_the_mlx_engine_turns_tokens_into_lines_with_their_confidence(monkeypatch):
+    import mlx_vlm
+    import mlx_vlm.prompt_utils
+
+    from app.engine_mlx import MlxOcrEngine
+
+    seen = {}
+
+    def stream_generate(model, processor, prompt, image, max_tokens, temperature, skip_special_tokens):
+        seen.update(image=image[0].size, max_tokens=max_tokens, temperature=temperature)
+        # "নাম" arrives after three tokens; the line ends with a newline token.
+        yield from [
+            _Step(1, 0.5, ""), _Step(2, 0.7, ""), _Step(3, 0.9, "নাম: রহিম"), _Step(4, 1.0, "\n"),
+            _Step(5, 0.8, "ID NO: 123", finish_reason="stop"),
+        ]
+
+    monkeypatch.setattr(mlx_vlm, "stream_generate", stream_generate, raising=False)
+    monkeypatch.setattr(mlx_vlm.prompt_utils, "apply_chat_template", lambda *a, **k: "prompt")
+    engine = MlxOcrEngine("mlx-community/test", "0" * 40, Path("."), max_new_tokens=1024)
+    engine._model, engine._processor = type("M", (), {"config": None})(), object()
+
+    big = Image.new("RGB", (3000, 2000), "white")
+    [reading] = engine.read_many([(big, "nid-front")])
+
+    assert [line.text for line in reading.lines] == ["নাম: রহিম", "ID NO: 123"]
+    assert [line.confidence for line in reading.lines] == [70.0, 80.0]  # the newline token counts for neither
+    assert not reading.truncated
+    assert seen["max_tokens"] == SHORT_TASKS["nid-front"] and seen["temperature"] == 0.0
+    width, height = seen["image"]
+    assert width * height <= 1600 * 32 * 32 and abs(width / height - 1.5) < 0.01  # made smaller, same shape
+
+
+def test_an_mlx_community_model_gets_the_mlx_engine(monkeypatch):
+    monkeypatch.setattr(cli, "_engine", None)
+    monkeypatch.setenv("QWEN3VL_MODEL", "mlx-community/Qwen3-VL-4B-Instruct-8bit")
+    engine = cli.get_engine()
+    assert type(engine).__name__ == "MlxOcrEngine"
+    assert engine.version == "0943db6"
+    monkeypatch.setattr(cli, "_engine", None)

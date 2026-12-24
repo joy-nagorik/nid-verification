@@ -1,3 +1,4 @@
+import sys
 import threading
 
 import psutil
@@ -8,6 +9,9 @@ _MB = 1024 * 1024
 
 def _gpu_bytes() -> int:
     """Memory Metal or CUDA holds for this process; it is not all visible in resident memory."""
+    mx = sys.modules.get("mlx.core")  # only once the MLX engine has loaded it
+    if mx is not None:
+        return mx.get_active_memory() + mx.get_cache_memory()
     if torch.backends.mps.is_available():
         return torch.mps.driver_allocated_memory()
     if torch.cuda.is_available():

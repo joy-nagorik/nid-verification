@@ -55,6 +55,7 @@ export const OCR_ENGINES: { id: OcrEngineId; name: string }[] = [
   { id: 'glm-ocr', name: 'GLM-OCR' },
   { id: 'qwen3-vl', name: 'Qwen3-VL-2B' },
   { id: 'qwen3-vl-4b', name: 'Qwen3-VL-4B' },
+  { id: 'qwen3-vl-4b-mlx', name: 'Qwen3-VL-4B MLX' },
   { id: 'mineru', name: 'MinerU' },
   { id: 'chandra', name: 'Chandra OCR' },
 ]

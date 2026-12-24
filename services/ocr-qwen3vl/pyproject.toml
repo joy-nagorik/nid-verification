@@ -5,6 +5,7 @@ description = "Command-line OCR worker built on the Qwen3-VL-2B or -4B vision-la
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "huggingface-hub>=1.0",
+    "mlx-vlm>=0.8,<0.9 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
     "pillow",
     "psutil",
     "pydantic>=2",
