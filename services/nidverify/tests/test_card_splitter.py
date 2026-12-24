@@ -86,3 +86,42 @@ def test_large_pages_are_searched_at_a_smaller_size():
     assert result is not None
     near(top, result[0])
     near(bottom, result[1])
+
+
+def photo(width: int, height: int, *cards: Rect) -> Image.Image:
+    """A photo on a textured, reddish table: no plain gap anywhere. The cards are pale, with dark marks for text."""
+    random = np.random.default_rng(11)
+    table = random.normal((130, 60, 45), 30, size=(height, width, 3))
+    pixels = table.clip(0, 255).astype(np.uint8)
+    for card in cards:
+        face = np.full((card.height, card.width, 3), (215, 235, 222), dtype=np.uint8)
+        marks = random.random((card.height, card.width)) < 0.12
+        face[marks] = (40, 40, 40)
+        pixels[card.top : card.bottom, card.left : card.right] = face
+    return Image.fromarray(pixels, "RGB")
+
+
+def test_splits_sides_stacked_on_a_textured_table():
+    top = Rect(80, 60, 480, 300)
+    bottom = Rect(80, 380, 480, 300)
+
+    result = card_splitter.split(photo(640, 760, top, bottom), None)
+
+    assert result is not None
+    near(top, result[0])
+    near(bottom, result[1])
+
+
+def test_splits_sides_next_to_each_other_on_a_textured_table():
+    left = Rect(40, 50, 480, 300)
+    right = Rect(560, 50, 480, 300)
+
+    result = card_splitter.split(photo(1080, 400, left, right), None)
+
+    assert result is not None
+    near(left, result[0])
+    near(right, result[1])
+
+
+def test_leaves_a_single_card_on_a_textured_table_alone():
+    assert card_splitter.split(photo(800, 900, Rect(100, 250, 600, 380)), None) is None

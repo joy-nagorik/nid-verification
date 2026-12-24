@@ -142,18 +142,25 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             folder="ocr-glm",
             min_memory_gb=8,
         ),
-        # A general vision-language model: it reads the whole card, the column beside the portrait included, so
-        # one view is enough. Measured peak about 5 GB in bfloat16 on a CPU.
+        # The same worker and plan as the 4B model below, with the 2B model: faster and about half the memory
+        # (measured peak about 5 GB in bfloat16 on a CPU), less accurate.
         OcrEngine(
             "qwen3-vl",
             "Qwen3-VL-2B",
             1200,
-            (PassPlan("card", "color", "bn,en", task="ocr"),),
+            (
+                PassPlan("fields", "fields", "bn,en", task="nid-front"),
+                PassPlan("card", "color", "bn,en", task="nid-front"),
+            ),
             folder="ocr-qwen3vl",
             min_memory_gb=6,
             worker_env=(("QWEN3VL_MODEL", "Qwen/Qwen3-VL-2B-Instruct"),),
             # The model reads the picture at its own resolution; an upscaled card only gives it more to read.
             upscale=False,
+            back=(PassPlan("address", "color", "bn,en", task="nid-back"),),
+            pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
+            review_below=95,
+            first_pass_best=True,
         ),
         # The same worker with the 4B model: about twice the memory (9 GB of weights in bfloat16). It is asked only
         # for the card's fields ("nid-front", "nid-back"), which takes a fifth of the tokens of the whole text, and

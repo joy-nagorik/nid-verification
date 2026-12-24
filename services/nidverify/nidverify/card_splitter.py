@@ -1,7 +1,8 @@
 """Finds the two sides of the card in one image (port of CardSplitter.cs).
 
 Such as a scan or a PDF page with the front and back stacked or side by side. They must be separated by a plain
-gap, which is what keeps a single card from being cut in two.
+gap, which is what keeps a single card from being cut in two. A photo of both sides on a table has no plain gap:
+there the cards are told from the background by their colour (_split_by_colour).
 """
 
 from __future__ import annotations
@@ -65,12 +66,16 @@ def split(image: Image.Image, face: RectF | None) -> tuple[Rect, Rect] | None:
         halves = _split_across(luma, everything, vertical=True)
     else:
         halves = None
-    if halves is None:
-        return None
-    first, second = halves
+    if halves is not None:
+        first, second = halves
+        a = _to_image(first, scale, image.width, image.height)
+        b = _to_image(second, scale, image.width, image.height)
+    else:
+        found = _split_by_colour(image)
+        if found is None:
+            return None
+        a, b = found
 
-    a = _to_image(first, scale, image.width, image.height)
-    b = _to_image(second, scale, image.width, image.height)
     if face is not None:
         # Point.Round: each coordinate rounded half to even, in float32.
         cx = F32(face.x) + F32(face.width) / F32(2)
@@ -79,6 +84,82 @@ def split(image: Image.Image, face: RectF | None) -> tuple[Rect, Rect] | None:
             return b, a
 
     return a, b
+
+
+# The colour search: the image is searched at this size; the background is the colour of the image's border.
+COLOUR_SIZE = 600
+BORDER = 0.03
+# A pixel this far from the background (sum of the RGB differences), or three times the border's own spread, is card.
+MIN_COLOUR_DISTANCE = 60
+# Between the cards a row (or column) has under this share of the card's coverage; a card's edge has over half.
+GAP_COVERAGE = 0.3
+EDGE_COVERAGE = 0.5
+
+
+def _split_by_colour(image: Image.Image) -> tuple[Rect, Rect] | None:
+    """Two card-shaped areas that differ in colour from the background, one above or beside the other."""
+    scale = min(1, COLOUR_SIZE / max(image.width, image.height))
+    small = image.convert("RGB")
+    if scale < 1:
+        small = small.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.BILINEAR)
+    pixels = np.asarray(small).astype(np.float32)
+    height, width = pixels.shape[:2]
+    if min(height, width) < 40:
+        return None
+
+    b = max(2, int(min(height, width) * BORDER))
+    border = np.concatenate(
+        [pixels[:b].reshape(-1, 3), pixels[-b:].reshape(-1, 3), pixels[:, :b].reshape(-1, 3), pixels[:, -b:].reshape(-1, 3)]
+    )
+    background = np.median(border, axis=0)
+    spread = float(np.median(np.abs(border - background).sum(axis=1)))
+    card = np.abs(pixels - background).sum(axis=2) > max(MIN_COLOUR_DISTANCE, 3 * spread)
+
+    whole = _covered(card, 0, 0, width, height)
+    if whole is None:
+        return None
+    x, y, w, h = whole
+    ratio = w / h
+    if 1.2 <= ratio <= 2.4:
+        return None  # one card
+    vertical = ratio > 2.4
+    coverage = card[y : y + h, x : x + w].mean(axis=0 if vertical else 1)
+    length = len(coverage)
+    full = float(np.median(coverage))
+    start_at, end_at = int(length * GAP_SEARCH_FROM), length - int(length * GAP_SEARCH_FROM)
+    gaps: list[tuple[int, int]] = []
+    i = start_at
+    while i < end_at:
+        if coverage[i] < GAP_COVERAGE * full:
+            start = i
+            while i < end_at and coverage[i] < GAP_COVERAGE * full:
+                i += 1
+            gaps.append((start, i))
+        i += 1
+
+    for start, end in sorted(gaps, key=lambda g: abs((g[0] + g[1]) // 2 - length // 2)):
+        if vertical:
+            parts = (_covered(card, x, y, start, h), _covered(card, x + end, y, length - end, h))
+        else:
+            parts = (_covered(card, x, y, w, start), _covered(card, x, y + end, w, length - end))
+        if all(p is not None and MIN_CARD_RATIO <= p[2] / p[3] <= MAX_CARD_RATIO for p in parts):
+            return tuple(  # type: ignore[return-value]
+                clamp(rect_f(px / scale, py / scale, pw / scale, ph / scale), image.width, image.height)
+                for px, py, pw, ph in parts  # type: ignore[misc]
+            )
+    return None
+
+
+def _covered(card: np.ndarray, x: int, y: int, width: int, height: int) -> tuple[int, int, int, int] | None:
+    """The rows and columns of the box that are more than half card, as (x, y, width, height); None if too few."""
+    region = card[y : y + height, x : x + width]
+    if region.size == 0 or region.mean() < 0.1:
+        return None
+    rows = np.nonzero(region.mean(axis=1) > EDGE_COVERAGE)[0]
+    columns = np.nonzero(region.mean(axis=0) > EDGE_COVERAGE)[0]
+    if len(rows) < 20 or len(columns) < 20:
+        return None
+    return x + int(columns[0]), y + int(rows[0]), int(columns[-1] - columns[0] + 1), int(rows[-1] - rows[0] + 1)
 
 
 def _split_across(luma: np.ndarray, everything: _Box, vertical: bool) -> tuple[_Box, _Box] | None:

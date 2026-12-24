@@ -427,6 +427,11 @@ def extract(
     warnings.extend(to_check)
     if back_passes and address.value is None:
         warnings.append("No address could be read from the back. Check that it is upright and sharp.")
+    elif back is None:
+        warnings.append(
+            "No back side was found, so the address was not read. Add the back as a second image, "
+            "or photograph both sides with a gap between them."
+        )
 
     raw_text, lines = describe(passes[0], engine.card_width, height)
     back_side = None
