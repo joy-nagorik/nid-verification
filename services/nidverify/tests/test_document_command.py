@@ -29,7 +29,7 @@ class FakeWorkers:
     def __init__(self) -> None:
         self.requests: list[tuple[str, dict]] = []
 
-    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=()) -> dict:
+    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=(), warm=None) -> dict:
         self.requests.append((folder, request))
         if folder == config.QUALITY_FOLDER:
             quality = {"width": 1240, "height": 1754, "sharpness": 300.0, "brightness": 230.0, "contrast": 40.0,

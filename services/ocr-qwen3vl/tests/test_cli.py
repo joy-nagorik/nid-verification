@@ -251,3 +251,42 @@ def test_a_model_without_a_pin_needs_a_revision(monkeypatch):
         cli.get_engine()
     monkeypatch.setenv("QWEN3VL_REVISION", "abcdef0123")
     assert cli.get_engine().version == "abcdef0"
+
+
+def test_serve_answers_requests_on_a_socket_and_exits_when_idle(engine, tmp_path):
+    import os
+    import socket
+    import tempfile
+    import threading
+
+    path = os.path.join(tempfile.mkdtemp(dir="/tmp"), "w.sock")  # a socket path must stay under 104 bytes
+    exit_codes = []
+    server = threading.Thread(target=lambda: exit_codes.append(cli.serve(path, idle_seconds=1.0)))
+    server.start()
+
+    def ask(request: dict) -> dict:
+        for _ in range(100):
+            if os.path.exists(path):
+                break
+            threading.Event().wait(0.05)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(path)
+            connection.sendall(json.dumps(request).encode())
+            connection.shutdown(socket.SHUT_WR)
+            data = b""
+            while chunk := connection.recv(65536):
+                data += chunk
+        return json.loads(data)
+
+    first = ask({"command": "ocr", "images": [{"id": "a", "data": png(), "task": "nid-front"}]})
+    second = ask({"command": "ocr", "images": [{"id": "b", "data": png()}]})
+    bad = ask({"command": "nope"})
+    server.join(timeout=10)
+
+    assert first["code"] == 0 and first["answer"]["results"][0]["id"] == "a"
+    assert second["code"] == 0 and second["answer"]["results"][0]["id"] == "b"
+    assert bad["code"] == 2
+    # The model is loaded when the worker starts, before the first request (each request's load() then returns at once).
+    assert engine.calls[0] == "load"
+    assert exit_codes == [0]
+    assert not os.path.exists(path)

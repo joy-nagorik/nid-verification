@@ -10,9 +10,17 @@ orchestrator chooses by setting `QWEN3VL_MODEL` for the worker; without it the w
 
 ## Run
 
-It is a command-line worker, not a server: it reads one JSON request on stdin, writes one JSON object on
-stdout and exits. Logs go to stderr. The NID orchestrator (`services/nidverify`) starts it once per request,
-so the model is loaded once per request and its memory is freed when the process exits.
+It is a command-line worker: it reads one JSON request on stdin, writes one JSON object on stdout and exits.
+Logs go to stderr.
+
+It can also be kept warm: `.venv/bin/python -m app.cli --serve SOCKET [--idle SECONDS]` loads the model once and
+answers requests on a Unix socket (only this user can open it). Each connection sends one request, closes its writing
+side and gets back `{"code": exit code, "answer": answer}`. It exits after `--idle` seconds (default 600) without a
+request, which frees the model's memory. The NID orchestrator (`services/nidverify`, `workers.py`) starts it on the
+first OCR request and reuses it, so later requests do not wait about 8 s for the model to load. It keeps one warm
+worker per folder, started again when the model, a `QWEN3VL_` setting or this worker's code changes. Set
+`NIDVERIFY_WARM_WORKERS=0` for one process per request, and `NIDVERIFY_WARM_IDLE_MINUTES` (default 10) for the idle
+time.
 
 ```bash
 uv sync

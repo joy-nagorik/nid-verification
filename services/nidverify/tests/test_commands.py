@@ -32,7 +32,7 @@ class FakeWorkers:
         self.requests: list[tuple[str, dict]] = []
         self.ocr_fails = ocr_fails
 
-    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=()) -> dict:
+    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=(), warm=None) -> dict:
         self.requests.append((folder, request))
         if folder == config.FACE_FOLDER:
             if request["command"] == "health":
@@ -258,7 +258,7 @@ def test_tesseract_language_codes():
 class EnlargingWorkers(FakeWorkers):
     """The quality worker enlarges every side 2×, into a red picture that is easy to tell apart."""
 
-    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=()) -> dict:
+    def __call__(self, folder: str, request: dict, name: str, timeout: int | None = None, env=(), warm=None) -> dict:
         if folder != config.QUALITY_FOLDER or request["command"] != "enhance":
             return super().__call__(folder, request, name, timeout, env)
         self.requests.append((folder, request))

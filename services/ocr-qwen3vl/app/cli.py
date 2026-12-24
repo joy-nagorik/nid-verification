@@ -10,14 +10,24 @@ Commands:
               NID tasks ask only for the card's fields, and their images are generated together in one batch
 
 Exit codes: 0 success, 2 bad input ({"error"}), 1 anything else ({"error"}).
+
+Kept warm:
+
+    .venv/bin/python -m app.cli --serve SOCKET [--idle SECONDS]
+
+listens on a Unix socket and keeps the model loaded between requests. Each connection sends one request, closes its
+writing side, and gets back {"code": exit code, "answer": answer}. The worker exits after SECONDS (default 600)
+without a request, which frees the model's memory.
 """
 
+import argparse
 import base64
 import binascii
 import contextlib
 import io
 import json
 import os
+import socket
 import sys
 import time
 import traceback
@@ -62,6 +72,8 @@ class Item(NamedTuple):
 
 
 _engine: OcrEngine | None = None
+# A warm worker loads the model before its first request; that request reports the time (serve).
+_startup_load_ms = 0
 
 
 def get_engine() -> OcrEngine:
@@ -151,7 +163,9 @@ def recognize(request: dict) -> dict:
     with MemorySampler() as memory:
         started = time.perf_counter()
         ocr.load()
-        load_ms = int((time.perf_counter() - started) * 1000)
+        global _startup_load_ms
+        load_ms = int((time.perf_counter() - started) * 1000) + _startup_load_ms
+        _startup_load_ms = 0
         readings = ocr.read_many([(item.picture, item.task) for item in items], BATCH_SIZE)
         for item, reading in zip(items, readings, strict=True):
             results.append(
@@ -218,7 +232,72 @@ def run(text: str) -> tuple[dict, int]:
         return {"error": str(error) or type(error).__name__}, 1
 
 
+def serve(path: str, idle_seconds: float) -> int:
+    """Answers requests on a Unix socket, one at a time, until idle_seconds pass without one."""
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)  # the caller holds the start lock, so a file left here is from a worker that died
+    old_mask = os.umask(0o177)  # only this user may connect
+    try:
+        listener.bind(path)
+    finally:
+        os.umask(old_mask)
+    # Requests that arrive while the model loads wait in the backlog.
+    listener.listen(8)
+    print(f"Serving on {path}; exits after {idle_seconds:.0f} s without a request.", file=sys.stderr, flush=True)
+    try:
+        with _stdout_to_stderr():
+            try:
+                ocr = get_engine()
+                if ocr.downloaded():
+                    global _startup_load_ms
+                    started = time.perf_counter()
+                    ocr.load()
+                    _startup_load_ms = int((time.perf_counter() - started) * 1000)
+            except Exception:  # noqa: BLE001 - each request reports the failure again
+                traceback.print_exc(file=sys.stderr)
+        listener.settimeout(idle_seconds)
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                print("Idle: exiting to free the model's memory.", file=sys.stderr, flush=True)
+                return 0
+            with connection:
+                connection.settimeout(None)
+                chunks = []
+                while chunk := connection.recv(1 << 20):
+                    chunks.append(chunk)
+                with _stdout_to_stderr():
+                    answer, code = run(b"".join(chunks).decode("utf-8", errors="replace"))
+                    _release_cache()
+                reply = json.dumps({"code": code, "answer": answer}, ensure_ascii=False).encode()
+                with contextlib.suppress(OSError):  # the caller gave up waiting
+                    connection.sendall(reply)
+    finally:
+        listener.close()
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+
+
+def _release_cache() -> None:
+    """Gives back the memory a request's images used; the model stays loaded."""
+    with contextlib.suppress(Exception):
+        import torch
+
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        elif torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
 def main() -> int:
+    if "--serve" in sys.argv[1:]:
+        parser = argparse.ArgumentParser(prog="python -m app.cli")
+        parser.add_argument("--serve", required=True, metavar="SOCKET")
+        parser.add_argument("--idle", type=float, default=600, metavar="SECONDS")
+        options = parser.parse_args()
+        return serve(options.serve, options.idle)
     text = sys.stdin.read()
     with _stdout_to_stderr() as stdout:
         answer, code = run(text)

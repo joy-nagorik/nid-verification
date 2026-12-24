@@ -67,6 +67,9 @@ class OcrEngine:
     review_below: float | None = None
     # The first pass is the sharpest view of the Bangla names: its reading is kept where the passes differ.
     first_pass_best: bool = False
+    # Keep its worker running with the model loaded between requests (workers.py). The value is the prefix of the
+    # environment variables that configure the worker: a worker started with other values is replaced.
+    warm: str | None = None
 
     @property
     def on_gpu(self) -> bool:
@@ -161,6 +164,7 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             pages=(PassPlan("page", "color", "bn,en", task="ocr"),),
             review_below=95,
             first_pass_best=True,
+            warm="QWEN3VL_",
         ),
         # The same worker with the 4B model: about twice the memory (9 GB of weights in bfloat16). It is asked only
         # for the card's fields ("nid-front", "nid-back"), which takes a fifth of the tokens of the whole text, and
@@ -184,6 +188,7 @@ OCR_ENGINES: dict[str, OcrEngine] = {
             # Measured on those cards: every Bangla reading under 95 was wrong.
             review_below=95,
             first_pass_best=True,
+            warm="QWEN3VL_",
         ),
         # MinerU finds the layout itself.
         OcrEngine("mineru", "MinerU", 1200, (PassPlan("card", "color", "bn,en"),), folder="ocr-mineru", min_memory_gb=5),

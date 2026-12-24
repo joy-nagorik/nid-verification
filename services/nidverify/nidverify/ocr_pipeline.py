@@ -278,7 +278,9 @@ def read(engine: OcrEngine, items: list[dict[str, Any]]) -> dict[str, Any]:
     """Runs the engine on every image in one go: one process, so the model loads once."""
     if engine.folder is None:
         return tesseract.recognize(items)
-    return workers.call(engine.folder, {"command": "ocr", "images": items}, engine.name, env=engine.worker_env)
+    return workers.call(
+        engine.folder, {"command": "ocr", "images": items}, engine.name, env=engine.worker_env, warm=engine.warm
+    )
 
 
 def lines_of(result: dict[str, Any]) -> list[OcrLine]:
