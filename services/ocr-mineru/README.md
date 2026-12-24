@@ -44,7 +44,7 @@ Keys are camelCase. Images are base64 (any format Pillow reads), without a `data
 The model is loaded once (`loadMs`), then every image is read in order (`elapsedMs` each). `memory` is the
 peak for the whole run. `languages`, `task` and `psm` are accepted and ignored. Loading includes reading a small warm-up
 page, since MinerU creates its models when first used. Lines carry the box of their layout block.
-`confidence` is null where the OCR model read something else (as with Bangla). It fails (exit 1) without loading anything if the model is not downloaded.
+`confidence` is null where the OCR model read something else (as with Bangla), unless `MINERU_LM_WEIGHTS` is set. It fails (exit 1) without loading anything if the model is not downloaded.
 
 Exit codes: `0` success; `2` bad input (bad JSON, unknown command, bad base64, not an image, over 15 MB or
 50 megapixels BADnull), with `{"error": "..."}` on stdout, checked before the model is loaded; `1` any other
@@ -56,6 +56,7 @@ failure, also with `{"error": "..."}`.
 | --- | --- |
 | `MINERU_TIER` | `standard` (`basic`, `standard` or `advanced`) |
 | `MINERU_DEVICE` | `cpu` (or `auto`: lets MinerU use a GPU) |
+| `MINERU_LM_WEIGHTS` | unset. A folder with the language model's original weights ([opendatalab/MinerU2.5-Pro-2605-1.2B](https://huggingface.co/opendatalab/MinerU2.5-Pro-2605-1.2B), 2.3 GB; `download` fetches them). Set, the model runs through transformers instead of llama.cpp and every line it reads, Bangla included, is scored by the mean probability of its tokens, as in the Qwen3-VL worker. On an Apple GPU: about 3.5 GB and 3 s a card |
 | `MINERU_MODEL_BASE_DIR` | `models/` in this folder |
 | `MINERU_HOME` / `MINERU_MODEL_SOURCE` | `models/home` / `huggingface` |
 | `MAX_UPLOAD_MB` / `MAX_MEGAPIXELS` | `15` / `50` |

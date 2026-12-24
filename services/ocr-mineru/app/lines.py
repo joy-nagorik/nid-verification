@@ -7,13 +7,15 @@ from typing import NamedTuple
 
 from bs4 import BeautifulSoup
 
+from .model_scores import ModelLine
 from .scores import OcrScore
 
 
 class TextLine(NamedTuple):
     text: str
-    # 0 to 100: the mean score MinerU's OCR model gave the line, when that model read the same text. None when
-    # it read something else or nothing, as with Bangla, which it cannot read.
+    # 0 to 100: the mean score MinerU's OCR model gave the line, when that model read the same text. Otherwise,
+    # as with Bangla, which it cannot read, the mean probability the language model gave the line's tokens, when
+    # its scores are recorded (model_scores); else None.
     confidence: float | None
     # The box of the whole layout block, which can hold several lines. All zero if unknown.
     left: int = 0
@@ -96,8 +98,26 @@ def confidence_in(box: Sequence[float], text: str, scores: Sequence[OcrScore]) -
     return round(100 * sum(s.score for s in parts) / len(parts), 1)
 
 
-def build_lines(blocks: list[dict], width: int, height: int, scores: Sequence[OcrScore] = ()) -> list[TextLine]:
-    """Boxes arrive as fractions of the image and are returned in pixels."""
+def model_confidence(text: str, written: Sequence[ModelLine]) -> float | None:
+    """The score of the line of the language model's answer that reads as this line, if any.
+
+    MinerU tidies the answer before it becomes a block, so the closest line counts if it agrees closely.
+    """
+    line = comparable(text)
+    if not line:
+        return None
+    best, best_ratio = None, SAME_TEXT
+    for candidate in written:
+        ratio = SequenceMatcher(None, comparable(candidate.text), line, autojunk=False).ratio()
+        if ratio >= best_ratio:
+            best, best_ratio = candidate.confidence, ratio
+    return best
+
+
+def build_lines(
+    blocks: list[dict], width: int, height: int, scores: Sequence[OcrScore] = (), written: Sequence[ModelLine] = ()
+) -> list[TextLine]:
+    """Boxes arrive as fractions of the image and are returned in pixels. written: the language model's scored lines."""
     lines = []
     for block in blocks:
         for raw, box in _texts(block):
@@ -105,9 +125,11 @@ def build_lines(blocks: list[dict], width: int, height: int, scores: Sequence[Oc
             if not text:
                 continue
             if not box:
-                lines.append(TextLine(text, None))
+                lines.append(TextLine(text, model_confidence(text, written)))
                 continue
             confidence = confidence_in(box, text, scores)
+            if confidence is None:
+                confidence = model_confidence(text, written)
             left, top, right, bottom = (round(min(max(v, 0), 1) * s) for v, s in zip(box, (width, height) * 2))
             lines.append(TextLine(text, confidence, left, top, right - left, bottom - top))
     return lines

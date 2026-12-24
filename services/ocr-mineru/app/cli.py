@@ -65,7 +65,13 @@ def get_engine() -> OcrEngine:
         # "standard" and "advanced" read with a language model (MinerU2.5, 1.2B), which reads Bangla; its lines
         # are scored only where MinerU's OCR model read the same text. "basic" uses the OCR model alone, which
         # cannot read Bangla.
-        _engine = OcrEngine(tier=os.getenv("MINERU_TIER", "standard"), device=os.getenv("MINERU_DEVICE", "cpu"))
+        # MINERU_LM_WEIGHTS: a folder with the language model's original weights, to score its lines too.
+        weights = os.getenv("MINERU_LM_WEIGHTS", "").strip()
+        _engine = OcrEngine(
+            tier=os.getenv("MINERU_TIER", "standard"),
+            device=os.getenv("MINERU_DEVICE", "cpu"),
+            model_weights=Path(weights).expanduser() if weights else None,
+        )
     return _engine
 
 

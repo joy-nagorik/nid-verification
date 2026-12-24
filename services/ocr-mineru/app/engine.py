@@ -4,6 +4,7 @@ import gc
 import io
 import os
 import threading
+from pathlib import Path
 from importlib import metadata
 
 from mineru.backend.analyze import doc_analyze
@@ -16,7 +17,7 @@ from PIL import Image, ImageDraw
 import torch
 from docvortex.document.pdf import PDFDocument
 
-from . import scores
+from . import model_scores, scores
 from .lines import TextLine, build_lines
 
 # "flash" only extracts text that is already stored in a PDF, so it cannot read an image.
@@ -52,7 +53,9 @@ def use_cpu_only() -> None:
 class OcrEngine:
     """Parses one request at a time. The models can be released to free memory."""
 
-    def __init__(self, tier: str, device: str = "auto") -> None:
+    def __init__(self, tier: str, device: str = "auto", model_weights: Path | None = None) -> None:
+        """model_weights: a folder with the language model's original weights. When given, the model runs through
+        transformers instead of llama.cpp, and the lines it reads are scored by its token probabilities."""
         if tier not in TIERS:
             raise ValueError(f"Unknown tier '{tier}'. Use one of: {', '.join(TIERS)}.")
         if device not in DEVICES:
@@ -61,6 +64,9 @@ class OcrEngine:
             use_cpu_only()
         self.tier = tier
         self.device = device
+        self.model_weights = model_weights
+        if model_weights is not None and tier != "basic":
+            model_scores.enable(model_weights)
         self._ready = False
         self._loaded = False
         self._lock = threading.Lock()
@@ -81,7 +87,8 @@ class OcrEngine:
     @property
     def model(self) -> str:
         where = ", CPU only" if self.device == "cpu" else ""
-        return f"MinerU document parser, {self.tier} tier{where}"
+        scored = ", language model scored" if model_scores.enabled() else ""
+        return f"MinerU document parser, {self.tier} tier{where}{scored}"
 
     @property
     def ready(self) -> bool:
@@ -94,13 +101,20 @@ class OcrEngine:
 
     def downloaded(self) -> bool:
         """Whether the model files are on disk. Never uses the network and does not load the models."""
-        self._ready = all(verify_model_repo(repo).ready for repo in self._repos())
+        self._ready = all(verify_model_repo(repo).ready for repo in self._repos()) and self._weights_ready()
         return self._ready
+
+    def _weights_ready(self) -> bool:
+        return not model_scores.enabled() or model_scores.weights_ready(self.model_weights)
 
     def download(self) -> None:
         """Fetches any missing model files; afterwards no network access is needed."""
         for repo in self._repos():
             download_model_repo(repo, reuse_ready=True)
+        if not self._weights_ready():
+            from huggingface_hub import snapshot_download
+
+            snapshot_download(model_scores.WEIGHTS_REPO, local_dir=self.model_weights)
         self._ready = True
 
     def _repos(self) -> tuple:
@@ -137,13 +151,13 @@ class OcrEngine:
             return self._read(image)
 
     def _read(self, image: Image.Image) -> list[TextLine]:
-        with scores.collect() as read_by_ocr:
+        with scores.collect() as read_by_ocr, model_scores.collect() as written:
             blocks = self._analyze(image, self.tier)
             if self.tier != "basic":
-                # The language model's text has no score, so the OCR model alone reads the page as well; its
-                # scores are kept for the lines where it read the same text.
+                # The OCR model alone reads the page as well; its scores are kept for the lines where it read
+                # the same text. The language model's own scores, when recorded, cover the rest.
                 self._analyze(image, "basic")
-        return build_lines(blocks, *image.size, read_by_ocr)
+        return build_lines(blocks, *image.size, read_by_ocr, written)
 
     def _analyze(self, image: Image.Image, tier: str) -> list[dict]:
         """Returns the blocks found on the image."""
