@@ -49,6 +49,8 @@ export const LIVENESS_STEPS: Record<LivenessStep, { label: string; instruction: 
 export const OCR_ENGINES: { id: OcrEngineId; name: string }[] = [
   { id: 'jonaki', name: 'Jonaki 3' },
   { id: 'orus', name: 'Orus OCR' },
+  { id: 'indra', name: 'Indra OCR' },
+  { id: 'ocrianano1', name: 'OCRia-nano' },
   { id: 'paddleocr-vl', name: 'PaddleOCR-VL' },
   { id: 'tesseract', name: 'Tesseract OCR' },
   { id: 'easyocr', name: 'EasyOCR' },

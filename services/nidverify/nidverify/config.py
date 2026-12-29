@@ -114,6 +114,13 @@ OCR_ENGINES: dict[str, OcrEngine] = {
         OcrEngine("jonaki", "Jonaki 3", 1280, (PassPlan("card", "color", "bn,en"),), folder="ocr-jonaki", min_memory_gb=2),
         # Like Jonaki: a line detector and one recognizer for Bangla, English and mixed lines, in ONNX Runtime.
         OcrEngine("orus", "Orus OCR", 1280, (PassPlan("card", "color", "bn,en"),), folder="ocr-orus", min_memory_gb=1),
+        # A line detector and recognizers per script (Bangla is in its "world" one), in ONNX Runtime.
+        OcrEngine("indra", "Indra OCR", 1280, (PassPlan("card", "color", "bn,en"),), folder="ocr-indra", min_memory_gb=2),
+        # The same shape, run by LiteParse with the OCRia-nano models.
+        OcrEngine(
+            "ocrianano1", "OCRia-nano", 1280, (PassPlan("card", "color", "bn,en"),), folder="ocr-ocrianano",
+            min_memory_gb=2,
+        ),
         # A neural model: it gets the colour image, with no binarising or sharpening.
         OcrEngine(
             "easyocr",

@@ -23,6 +23,8 @@ export type OcrEngineId =
   | 'tesseract'
   | 'jonaki'
   | 'orus'
+  | 'indra'
+  | 'ocrianano1'
   | 'easyocr'
   | 'paddleocr-vl'
   | 'glm-ocr'

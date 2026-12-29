@@ -1,7 +1,7 @@
 # NID Verify (R&D prototype)
 
 Upload or photograph the front of a Bangladesh National ID card, and optionally its back, read the text
-with several OCR engines side by side (Jonaki 3, Orus OCR, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, Qwen3-VL 2B and 4B, MinerU, Chandra),
+with several OCR engines side by side (Jonaki 3, Orus OCR, Indra OCR, OCRia-nano, Tesseract, EasyOCR, PaddleOCR-VL, GLM-OCR, Qwen3-VL 2B and 4B, MinerU, Chandra),
 cut out its photo
 and signature, and compare the photo with a selfie. Face detection, matching and liveness run with several libraries,
 with their results side by side. Which models run is set in the API's `.env`, not in the web app.
@@ -17,7 +17,7 @@ frontend (React + Vite, :5180)            sends images and answers, shows the re
         └─ runs:  python -m nidverify <ocr|face|liveness|health>   in services/nidverify (PYTHON_PACKAGE_DIR)
              model selection, face location, image quality, OCR, field parsing, best results, verification
              └─ starts, one process per engine per request, each in its own environment:
-                  services/ocr-jonaki, ocr-orus, ocr-easyocr, ocr-paddleocr-vl, ocr-glm, ocr-qwen3vl, ocr-mineru, ocr-chandra
+                  services/ocr-jonaki, ocr-orus, ocr-indra, ocr-ocrianano, ocr-easyocr, ocr-paddleocr-vl, ocr-glm, ocr-qwen3vl, ocr-mineru, ocr-chandra
                                             (OCR workers)
                   services/face-engines     (FaceAiSharp's ONNX models, MediaPipe, YuNet, InsightFace, MiniFASNet)
                   services/image-quality    (quality check and upscaling before OCR)
@@ -45,7 +45,7 @@ Each is made from its `.env.example` on the first run of any of those scripts. T
 OCR_ENGINES=jonaki,orus
 ```
 
-OCR engines to install: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl` (2B), `qwen3-vl-4b`, `mineru`, `chandra`.
+OCR engines to install: `tesseract`, `jonaki`, `orus`, `indra`, `ocrianano1`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl` (2B), `qwen3-vl-4b`, `mineru`, `chandra`.
 The default, `jonaki,orus`, needs about 2 GB of memory per engine, so it runs on a small server. The package, the face
 models and the image-quality models are always installed. After adding an engine, run the install script again, then
 add it to the API's `.env` too. An install script run as `OCR_ENGINES=tesseract,mineru scripts/install-local.sh`
@@ -61,7 +61,7 @@ the API reports that engine as not installed and skips it.
 | `PYTHON_TIMEOUT_SECONDS` | A command that takes longer is stopped (default 3600) |
 | `NIDVERIFY_WORKER_TIMEOUT` | One OCR engine's reading that takes longer is stopped and reported (default 3300) |
 | `PYTHON_MAX_CONCURRENT` | Model commands that may run at once (default 1); the others wait |
-| `OCR_ENGINES` | OCR engines ticked at first on the page, and run when a request names none: `tesseract`, `jonaki`, `orus`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl` (2B), `qwen3-vl-4b`, `mineru`, `chandra` (default `tesseract,orus`) |
+| `OCR_ENGINES` | OCR engines ticked at first on the page, and run when a request names none: `tesseract`, `jonaki`, `orus`, `indra`, `ocrianano1`, `easyocr`, `paddleocr-vl`, `glm-ocr`, `qwen3-vl` (2B), `qwen3-vl-4b`, `mineru`, `chandra` (default `tesseract,orus`) |
 | `OCR_ENGINES_OFFERED` | The OCR engines the page may choose from, or `all` (default); the API refuses a request for any other |
 | `IMAGE_UPSCALER` | `fsrcnn`, `edsr`, `lanczos` or `off`: how cards under 1000 px wide are enlarged before OCR. `qwen3-vl` and `qwen3-vl-4b` always get the card without enlarging |
 | `FACE_DETECTORS` | `faceaisharp`, `mediapipe`, `yunet` (empty for none) |
@@ -234,7 +234,7 @@ and `PYTHON_EXECUTABLE`), 504 when it runs past `PYTHON_TIMEOUT_SECONDS`.
 ```bash
 dotnet test backend/NidVerify.slnx                  # the API: .env, the Python command
 cd services/nidverify && uv run pytest              # parsing, crops, best results, the commands
-for d in ocr-jonaki ocr-orus ocr-easyocr ocr-paddleocr-vl ocr-glm ocr-qwen3vl ocr-mineru ocr-chandra face-engines image-quality; do
+for d in ocr-jonaki ocr-orus ocr-indra ocr-ocrianano ocr-easyocr ocr-paddleocr-vl ocr-glm ocr-qwen3vl ocr-mineru ocr-chandra face-engines image-quality; do
   (cd services/$d && uv run pytest -q)
 done
 cd frontend && npm run build && npm run lint
@@ -267,5 +267,8 @@ or sends them to an outside service. Do not commit real ID cards or face photos.
   licence from its author. Its line detector, PP-OCRv6, is Apache 2.0.
 - **Orus OCR** (the other default) is under an MIT licence limited to non-commercial use, for its code and weights; its
   line detector comes from Indra OCR, under a modified OpenRAIL-M licence.
+- **Indra OCR:** code Apache 2.0; its models are under a modified OpenRAIL-M licence, with limits on commercial use.
+- **OCRia-nano** (`ocrianano1`): LiteParse is Apache 2.0; its models are free for research and for organisations under
+  US$2M annual revenue and funding, and need a commercial licence otherwise.
 - InsightFace's pretrained models are for non-commercial research only; see the
   [face engines service](services/face-engines/README.md) for the other face libraries.

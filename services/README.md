@@ -11,6 +11,8 @@ dependencies conflict (different torch and transformers versions), so each folde
 | [ocr-tesseract](ocr-tesseract/README.md) | Language data for Tesseract, which `nidverify` runs itself | Tesseract 5 |
 | [ocr-jonaki](ocr-jonaki/README.md) | OCR worker, line detector and Bangla line recognizer (the default) | PaddleOCR |
 | [ocr-orus](ocr-orus/README.md) | OCR worker, line detector and Bangla and English line recognizer (the default) | ONNX Runtime |
+| [ocr-indra](ocr-indra/README.md) | OCR worker, Indra OCR's line detector and recognizers | ONNX Runtime |
+| [ocr-ocrianano](ocr-ocrianano/README.md) | OCR worker, OCRia-nano (engine `ocrianano1`) | LiteParse, ONNX Runtime |
 | [ocr-easyocr](ocr-easyocr/README.md) | OCR worker | EasyOCR |
 | [ocr-paddleocr-vl](ocr-paddleocr-vl/README.md) | OCR worker, vision-language model | transformers |
 | [ocr-glm](ocr-glm/README.md) | OCR worker, vision-language model | transformers |

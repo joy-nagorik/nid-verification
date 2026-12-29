@@ -30,7 +30,8 @@
 # that only look are not asked about.
 #
 # Settings (environment variables, put after sudo):
-#   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract jonaki orus easyocr paddleocr-vl
+#   OCR_ENGINES        OCR engines to install, comma-separated, from: tesseract jonaki orus indra ocrianano1
+#                      easyocr paddleocr-vl
 #                      glm-ocr qwen3-vl qwen3-vl-4b mineru chandra. Default: OCR_ENGINES in services/.env (made from services/.env.example on the first
 #                      run). Given here, it is written into services/.env and the API's .env. Only these engines are
 #                      installed, so after adding one to services/.env, run this script again. The face and
@@ -98,6 +99,8 @@ PYTHON_FOLDERS=(
   nidverify:nidverify
   jonaki:ocr-jonaki
   orus:ocr-orus
+  indra:ocr-indra
+  ocrianano1:ocr-ocrianano
   easyocr:ocr-easyocr
   paddleocr-vl:ocr-paddleocr-vl
   glm-ocr:ocr-glm
@@ -215,6 +218,8 @@ preflight() {
   local disk=12 disk_gb
   skipped jonaki || disk=$((disk + 2))
   skipped orus || disk=$((disk + 2))
+  skipped indra || disk=$((disk + 1))
+  skipped ocrianano1 || disk=$((disk + 1))
   skipped easyocr || disk=$((disk + 3))
   skipped paddleocr-vl || disk=$((disk + 4))
   skipped glm-ocr || disk=$((disk + 5))
@@ -231,7 +236,7 @@ preflight() {
   local need=0 name
   for name in $SELECTED; do
     case "$name" in
-      jonaki | orus) ((need < 2)) && need=2 ;;
+      jonaki | orus | indra | ocrianano1) ((need < 2)) && need=2 ;;
       easyocr) ((need < 14)) && need=14 ;;
       paddleocr-vl) ((need < 7)) && need=7 ;;
       glm-ocr) ((need < 8)) && need=8 ;;
